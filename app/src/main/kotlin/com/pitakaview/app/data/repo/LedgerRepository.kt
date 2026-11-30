@@ -40,18 +40,28 @@ class LedgerRepository(private val db: FitakaDatabase) {
     /**
      * Removes [tx]. If it was half of a move between the owner's own wallets, its other half is spending or
      * income again. A deposit whose money has since been taken out of its goal is refused ([GoalBelowZeroException]).
+     *
+     * Returns the file names of the pictures kept with it: their rows go with it (cascade), and the caller deletes
+     * the files. Read in the same step as the delete, so no picture is missed or taken from another entry.
      */
-    suspend fun delete(tx: TransactionEntity) {
+    suspend fun delete(tx: TransactionEntity): List<String> = db.withWriteTransaction {
+        val pictures = db.receiptDao().forTransaction(tx.id).map { it.fileName }
         if (!tx.purpose.isOwnMove && tx.goalId == null) {
             transactions.delete(tx)
-            return
-        }
-        db.withWriteTransaction {
+        } else {
             guardingGoals(listOfNotNull(tx.goalId)) {
                 transactions.delete(tx)
                 if (tx.purpose.isOwnMove) revertOtherHalfOf(tx)
             }
         }
+        pictures
+    }
+
+    /** Removes a loan with nothing logged for it. Returns its pictures' file names, as [delete] does. */
+    suspend fun deleteLoan(loan: LoanEntity): List<String> = db.withWriteTransaction {
+        val pictures = db.receiptDao().forLoan(loan.id).map { it.fileName }
+        db.loanDao().delete(loan)
+        pictures
     }
 
     /**

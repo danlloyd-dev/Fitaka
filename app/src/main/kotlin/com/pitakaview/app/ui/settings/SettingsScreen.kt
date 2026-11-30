@@ -1,5 +1,9 @@
 package com.pitakaview.app.ui.settings
 
+import com.pitakaview.app.assistant.AssistantText
+import com.pitakaview.app.ui.assistant.AssistantCard
+import com.pitakaview.app.ui.assistant.AssistantSettingsUi
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -49,13 +53,18 @@ object AboutText {
         "It also shows how much sits in each wallet, such as Cash, GCash, Maya and MariBank. " +
         "You can log an entry in a few taps, bring in entries from a GCash or MariBank statement, get reminders for paydays " +
         "and loan due dates, and see a monthly summary with a chart. " +
-        "Your entries stay on your phone, with no account and no sign-up, plus an optional fingerprint lock and a backup file " +
-        "you keep yourself. The app goes online only to ask GitHub for a new version, and you can turn that off. " +
+        "Your entries stay on your phone (and in Android's own Google backup, encrypted with your screen lock), with no account " +
+        "and no sign-up, plus an optional fingerprint lock and a backup file you keep yourself. The app goes online only to ask GitHub for a new version and, if you turn on the optional assistant " +
+        "(which runs on the phone), to download its model once; you can turn both off. " +
         "It has a playful hand-drawn look with six colour themes in light and dark. " +
-        "This version (1.2.0) updates itself from inside the app and knows loans paid twice a month, and feedback is very welcome."
+        "This version (1.3.0) adds an optional assistant that runs on the phone and reads screenshots, pictures kept with " +
+        "entries and loans, and Android's own Google backup, and feedback is very welcome."
     const val FONT = "Fonts: Shantell Sans, Mali, Pangolin, Fuzzy Bubbles, Itim. SIL Open Font License 1.1"
     const val ICONS = "Icons: Streamline Freehand (streamlinehq.com), CC BY 4.0, some redrawn"
 }
+
+/** The key of the Assistant heading in Settings. */
+const val ASSISTANT_TITLE_KEY = "assistant-title"
 
 /** The key of the Updates heading in Settings, which a tapped "new version" notification brings into view. */
 const val UPDATES_TITLE_KEY = "updates-title"
@@ -95,6 +104,10 @@ fun SettingsScreen(
     onAllowUpdateNotifications: () -> Unit = {},
     /** Counts up each time the Updates card is to be brought into view (a tapped "new version" notification). */
     revealUpdates: Int = 0,
+    assistant: AssistantSettingsUi = AssistantSettingsUi(),
+    onAssistantChange: (Boolean) -> Unit = {},
+    onAssistantDownload: () -> Unit = {},
+    onAssistantRemove: () -> Unit = {},
 ) {
     val c = FitakaTheme.colors
     val type = MaterialTheme.typography
@@ -130,6 +143,10 @@ fun SettingsScreen(
                     onClick = onOpenImport,
                 )
             }
+        }
+        item(key = ASSISTANT_TITLE_KEY) { SectionHeader(AssistantText.TITLE) }
+        item(key = "assistant") {
+            Column { AssistantCard(assistant, onAssistantChange, onAssistantDownload, onAssistantRemove) }
         }
         item(key = "reminders-title") { SectionHeader("Reminders") }
         item(key = "reminders") { RemindersCard(reminders, onRemindersChange, onOpenPhoneSettings) }

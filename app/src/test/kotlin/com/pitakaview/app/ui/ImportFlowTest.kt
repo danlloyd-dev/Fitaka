@@ -1,5 +1,9 @@
 package com.pitakaview.app.ui
 
+import com.pitakaview.app.assistant.modelOnPhone
+import com.pitakaview.app.assistant.ScriptedBrain
+import com.pitakaview.app.assistant.BrainTurn
+import com.pitakaview.app.assistant.AssistantText
 import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Intent
@@ -764,5 +768,47 @@ class ImportFlowTest : FlowTestBase() {
         assertEquals("the other half, in MariBank, is income again", 500_000L, monthTotal(TxPurpose.INCOME))
         assertEquals(setOf(TxPurpose.EXPENSE, TxPurpose.INCOME), entries().map { it.purpose }.toSet())
         assertEquals("no balance moved at any point", -525_000L to 500_000L, cashBalance() to balanceOf("MariBank"))
+    }
+
+    /**
+     * With the assistant on and its model on the phone, "Sort with the assistant" asks it about the lines the word
+     * list left on Other (and only those), puts in what it picked, and the owner still decides what is imported.
+     */
+    @Test
+    fun theAssistantSortsOnlyTheLinesTheWordListCouldNotPlace() {
+        modelOnPhone(container.assistantFiles)
+        try {
+            runBlocking { container.settings.setAssistantOn(true) }
+            var asked = ""
+            container.assistantBrain = ScriptedBrain { _, _ -> BrainTurn("") }.apply {
+                jsonAnswer = { prompt, _ ->
+                    asked = prompt
+                    """{"picks":[{"line":1,"category":"Transport"}]}"""
+                }
+            }
+            picked = file(
+                "unsorted.csv",
+                "Date,Description,Reference No.,Debit,Credit\n" +
+                    "2026-11-03,Payment to Jollibee,R1,250.00,\n" +
+                    "2026-11-04,LALAMOVE DELIVERY 0012,R2,180.00,\n",
+            )
+            start()
+            openImport()
+            tapButton("Choose a file")
+            waitFor("unsorted.csv")
+            scrollTo(AssistantText.SORT)
+            tapButton(AssistantText.SORT)
+            waitFor(AssistantText.sorted(1))
+            assertTrue(asked, asked.contains("1: LALAMOVE DELIVERY 0012"))
+            assertFalse("a line the word list placed is not asked about", asked.contains("Jollibee"))
+            assertFalse("nothing is imported by sorting", entries().any { it.amountCentavos == 18_000L })
+
+            tapButton("Import 2 entries")
+            rule.waitUntil(5_000) { entries().any { it.amountCentavos == 18_000L } }
+            assertEquals("Transport", entries().first { it.amountCentavos == 18_000L }.categoryName)
+            assertEquals("Food", entries().first { it.amountCentavos == 25_000L }.categoryName)
+        } finally {
+            container.assistantFiles.delete()
+        }
     }
 }

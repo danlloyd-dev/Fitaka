@@ -1,5 +1,15 @@
 package com.pitakaview.app.ui.sections
 
+import com.pitakaview.app.assistant.MoveDraft
+import com.pitakaview.app.ui.receipts.screenshotItem
+import com.pitakaview.app.ui.receipts.picturesItem
+import com.pitakaview.app.ui.receipts.FormPicturesUi
+import com.pitakaview.app.ui.receipts.FormPicturesActions
+import com.pitakaview.app.ui.receipts.FormPictures
+import com.pitakaview.app.receipts.Receipts
+import com.pitakaview.app.receipts.ReceiptOwner
+import com.pitakaview.app.assistant.ScreenshotReader
+import com.pitakaview.app.assistant.Offer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -111,12 +121,18 @@ class MoveEditorViewModel(
     transactionId: Long?,
     purpose: TxPurpose?,
     linkId: Long?,
+    draft: MoveDraft? = null,
+    private val receiptStore: Receipts? = null,
+    screenshots: (() -> ScreenshotReader)? = null,
     private val now: () -> Instant = Instant::now,
 ) : ViewModel() {
 
     val isEdit = transactionId != null
     val amount = TextFieldState()
     val note = TextFieldState()
+
+    /** The entry's pictures, and "Fill in from a screenshot". */
+    val pictures = FormPictures(receiptStore, screenshots)
 
     var walletId by mutableStateOf<Long?>(null)
         private set
@@ -235,10 +251,18 @@ class MoveEditorViewModel(
                 note.setTextAndPlaceCursorAtEnd(form.note)
                 walletId = form.walletId
                 date = form.date
+                pictures.draft.load(ReceiptOwner.Entry(tx.id))
             } else {
                 suggested?.let { amount.setTextAndPlaceCursorAtEnd(EntryFormLogic.plainAmount(it)) }
                 val ids = active.map { it.id }
                 walletId = usualWallet?.takeIf { it in ids } ?: settings.lastWalletId.first()?.takeIf { it in ids } ?: ids.firstOrNull()
+                // Read from a screenshot (a payment toward a loan): its amount, day and words, and the screenshot.
+                draft?.let { d ->
+                    d.amountCentavos?.let { amount.setTextAndPlaceCursorAtEnd(EntryFormLogic.plainAmount(it)) }
+                    d.dateEpochDay?.let { date = LocalDate.ofEpochDay(it) }
+                    if (d.note.isNotBlank()) note.setTextAndPlaceCursorAtEnd(d.note)
+                    pictures.draft.addStaged(d.receiptFile)
+                }
             }
             loaded = true
         }
@@ -262,14 +286,16 @@ class MoveEditorViewModel(
         }
         saving.launch(viewModelScope) {
             val tx = MoveFormLogic.toTransaction(form, to, existing, now())
+            val id: Long
             try {
-                if (existing == null) ledger.add(tx) else ledger.update(tx)
+                id = if (existing == null) ledger.add(tx) else ledger.update(tx).let { tx.id }
             } catch (e: IllegalArgumentException) {
                 // The ledger refused the row. Say so instead of closing as if it had been saved.
                 saveError = "This entry could not be saved: ${e.message}"
                 return@launch false
             }
             form.walletId?.let { settings.setLastWalletId(it) }
+            pictures.draft.commit(ReceiptOwner.Entry(id))
             done = true
             true
         }
@@ -280,13 +306,30 @@ class MoveEditorViewModel(
         if (!canDelete) return
         viewModelScope.launch {
             try {
-                ledger.delete(tx)
+                receiptStore?.deleteFiles(ledger.delete(tx))
             } catch (e: IllegalArgumentException) {
                 // The ledger refused (the goal changed since this screen opened). Say so; nothing was removed.
                 saveError = "This entry could not be deleted: ${e.message}"
                 return@launch
             }
             done = true
+        }
+    }
+
+    /** Puts the amount, day and words read from a screenshot into the form. */
+    fun fillFromScreenshot(bytes: ByteArray) {
+        viewModelScope.launch {
+            pictures.readScreenshot(bytes) { result ->
+                val (cents, day, words) = when (val o = result.offers.firstOrNull()) {
+                    is Offer.Payment -> Triple(o.draft.amountCentavos, o.draft.dateEpochDay, o.draft.note)
+                    is Offer.Entry -> Triple(o.draft.amountCentavos, o.draft.dateEpochDay, o.draft.note)
+                    else -> return@readScreenshot false
+                }
+                cents?.let { amount.setTextAndPlaceCursorAtEnd(EntryFormLogic.plainAmount(it)) }
+                day?.let { date = LocalDate.ofEpochDay(it) }
+                if (words.isNotBlank() && note.text.isBlank()) note.setTextAndPlaceCursorAtEnd(words)
+                true
+            }
         }
     }
 }
@@ -312,12 +355,16 @@ data class MoveEditorUi(
 )
 
 @Composable
-fun MoveEditorRoute(transactionId: Long?, purpose: TxPurpose?, linkId: Long?, onDone: () -> Unit) {
+fun MoveEditorRoute(transactionId: Long?, purpose: TxPurpose?, linkId: Long?, onDone: () -> Unit, draft: MoveDraft? = null) {
     val container = LocalAppContainer.current
     val today by container.dayClock.today.collectAsStateWithLifecycle()
     val vm = viewModel {
-        MoveEditorViewModel(container.database, container.ledger, container.settings, container.dayClock.today.value, transactionId, purpose, linkId)
+        MoveEditorViewModel(
+            container.database, container.ledger, container.settings, container.dayClock.today.value, transactionId, purpose, linkId,
+            draft = draft, receiptStore = container.receipts, screenshots = { container.assistant.screenshotReader() },
+        )
     }
+    val canRead by container.assistant.ready.collectAsStateWithLifecycle(initialValue = false)
     val wallets by vm.wallets.collectAsStateWithLifecycle()
     LaunchedEffect(vm.done) { if (vm.done) onDone() }
     val target = vm.target
@@ -337,6 +384,8 @@ fun MoveEditorRoute(transactionId: Long?, purpose: TxPurpose?, linkId: Long?, on
         ),
         amount = vm.amount, note = vm.note,
         onWallet = vm::selectWallet, onDate = vm::selectDate, onSave = vm::save, onDelete = vm::delete, onBack = onDone,
+        pictures = vm.pictures.ui(canRead),
+        pictureActions = FormPicturesActions(onPicture = { vm.pictures.draft.add(it) }, onRemove = vm.pictures.draft::remove, onScreenshot = { vm.fillFromScreenshot(it) }),
     )
 }
 
@@ -350,6 +399,8 @@ fun MoveEditorContent(
     onSave: () -> Unit,
     onDelete: () -> Unit,
     onBack: () -> Unit,
+    pictures: FormPicturesUi = FormPicturesUi(),
+    pictureActions: FormPicturesActions = FormPicturesActions.None,
 ) {
     val c = FitakaTheme.colors
     val type = MaterialTheme.typography
@@ -384,6 +435,7 @@ fun MoveEditorContent(
             }
         },
     ) {
+        screenshotItem(pictures, pictureActions)
         item(key = "amount") {
             val tooMuch = MoveProblem.MORE_THAN_SAVED in ui.problems
             val tooLittle = MoveProblem.LESS_THAN_TAKEN_OUT in ui.problems
@@ -410,6 +462,7 @@ fun MoveEditorContent(
             )
         }
         item(key = "date") { DateChoice(ui.date, ui.today, onDate) }
+        picturesItem(pictures, pictureActions)
         item(key = "note") { FitakaTextField(state = note, label = "Note", placeholder = "Optional") }
         if (ui.isEdit) {
             item(key = "delete") {

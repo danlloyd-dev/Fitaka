@@ -1,5 +1,19 @@
 package com.pitakaview.app.ui.utang
 
+import com.pitakaview.app.assistant.LoanDraft
+import com.pitakaview.app.ui.receipts.screenshotItem
+import com.pitakaview.app.ui.receipts.picturesItem
+import com.pitakaview.app.ui.receipts.FormPicturesUi
+import com.pitakaview.app.ui.receipts.FormPicturesActions
+import com.pitakaview.app.ui.receipts.FormPictures
+import com.pitakaview.app.receipts.Receipts
+import com.pitakaview.app.receipts.ReceiptOwner
+import com.pitakaview.app.assistant.ScreenshotReader
+import com.pitakaview.app.assistant.Offer
+import com.pitakaview.app.domain.LoanInstallments
+import com.pitakaview.app.domain.EntryFormLogic
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -106,12 +120,21 @@ private val CountInput = androidx.compose.foundation.text.input.InputTransformat
     if (!Regex("""^\d{0,3}$""").matches(asCharSequence())) revertAllChanges()
 }
 
+const val MONTHS_LABEL = "How many months to pay"
+const val MONTHS_HINT = "Type the months and the total, or the months and each payment: the other is worked out."
+
+/** Whole months: up to three digits. */
+private val MonthsInput = InputTransformation { if (!Regex("[0-9]{0,3}").matches(asCharSequence())) revertAllChanges() }
+
 /** Add or change a loan. Checks what was typed with [LoanFormLogic]. */
 class LoanEditorViewModel(
     private val db: FitakaDatabase,
     private val ledger: LedgerRepository,
     today: LocalDate,
     loanId: Long?,
+    draft: LoanDraft? = null,
+    private val receiptStore: Receipts? = null,
+    screenshots: (() -> ScreenshotReader)? = null,
     private val now: () -> Instant = Instant::now,
 ) : ViewModel() {
     val isEdit = loanId != null
@@ -119,6 +142,12 @@ class LoanEditorViewModel(
     val amount = TextFieldState()
     val total = TextFieldState()
     val installment = TextFieldState()
+
+    /**
+     * How many months, for a loan paid in installments. Not stored: with it and either the total or each payment,
+     * the other amount is worked out (whichever of the two the owner typed last is kept).
+     */
+    val months = TextFieldState()
     /** Twice a month: the two days of the month (the 15th and the last day unless changed). */
     val firstDay = TextFieldState("15")
     val secondDay = TextFieldState("31")
@@ -126,6 +155,12 @@ class LoanEditorViewModel(
     val paidCount = TextFieldState()
     val paidAmount = TextFieldState()
     val note = TextFieldState()
+
+    /** The loan's pictures (a contract, a schedule), and "Fill in from a screenshot". */
+    val pictures = FormPictures(receiptStore, screenshots)
+
+    /** Set while a screenshot is put into the form: the months box takes what it says as typed, and works nothing out. */
+    private var takeAsIs = false
 
     var direction by mutableStateOf(LoanDirection.I_OWE)
         private set
@@ -161,6 +196,46 @@ class LoanEditorViewModel(
         private set
     private val saving = OneAtATime()
 
+    /** "12 payments of ₱3,333.34, the last one ₱3,333.26.", once the total and each payment are known. */
+    val monthsNote: String? by derivedStateOf {
+        val f = form()
+        if (!f.plan.inInstallments) null else LoanInstallments.describe(LoanFormLogic.totalCentavos(f), LoanFormLogic.installmentCentavos(f), f.plan)
+    }
+
+    /** What the amounts and the months read the last time they were looked at, to tell which one the owner changed. */
+    private data class Seen(val amount: String, val total: String, val each: String, val months: String, val plan: LoanPlan)
+
+    private fun seen() = Seen(amount.text.toString(), total.text.toString(), installment.text.toString(), months.text.toString(), plan)
+
+    /** Whether, of the total and each payment, the owner typed each payment last. */
+    private var typedEach = false
+
+    /**
+     * Works out the amount the owner did not type. Each payment typed (with the months): the total. The total
+     * (or, with no total, the amount) typed: each payment. The months or the plan changed: whichever of the two
+     * was not typed last. What this writes is not taken for the owner's typing (see the caller).
+     */
+    private fun workOut(before: Seen, now: Seen) {
+        if (!now.plan.inInstallments) return
+        val eachTyped = now.each != before.each
+        val totalTyped = now.total != before.total || (now.total.isBlank() && now.amount != before.amount)
+        if (eachTyped && !totalTyped) typedEach = true
+        if (totalTyped && !eachTyped) typedEach = false
+        val months = LoanInstallments.readMonths(now.months) ?: return
+        val f = form()
+        val fromEach = when {
+            eachTyped && !totalTyped -> true
+            totalTyped && !eachTyped -> false
+            now.months != before.months || now.plan != before.plan -> typedEach
+            else -> return
+        }
+        if (fromEach) {
+            LoanFormLogic.installmentCentavos(f)?.let { total.setTextAndPlaceCursorAtEnd(EntryFormLogic.plainAmount(LoanInstallments.total(it, months, f.plan))) }
+        } else {
+            LoanFormLogic.totalCentavos(f)?.let { installment.setTextAndPlaceCursorAtEnd(EntryFormLogic.plainAmount(LoanInstallments.eachPayment(it, months, f.plan))) }
+        }
+    }
+
     /** The loan being changed, with whether it is settled and whether anything is logged for it. */
     var existing by mutableStateOf<LoanEntity?>(null)
         private set
@@ -195,8 +270,29 @@ class LoanEditorViewModel(
                 plan = form.plan
                 dueDate = form.dueDate
                 remind = form.remind
+                // An existing loan in installments shows how many months its total and each payment make.
+                val t = LoanFormLogic.totalCentavos(form)
+                val e = LoanFormLogic.installmentCentavos(form)
+                if (form.plan.inInstallments && t != null && e != null) {
+                    // A loan already set up keeps its total when the months change: the payments spread it.
+                    months.setTextAndPlaceCursorAtEnd(LoanInstallments.months(t, e, form.plan).toString())
+                }
+                pictures.draft.load(ReceiptOwner.Loan(row.loan.id))
+            } else if (draft != null) {
+                apply(draft)
+                // Before the months box starts watching: nothing to hold back.
+                takeAsIs = false
             }
             loaded = true
+            // Every change to the amounts, the months or the plan. What workOut writes is read back into
+            // [last] at once, so it is never taken for the owner's own typing.
+            var last = seen()
+            snapshotFlow { seen() }.collect { now ->
+                if (now != last) {
+                    if (takeAsIs) takeAsIs = false else workOut(last, now)
+                    last = seen()
+                }
+            }
         }
     }
 
@@ -244,11 +340,13 @@ class LoanEditorViewModel(
         saving.launch(viewModelScope) {
             val current = existing
             val loan = LoanFormLogic.toEntity(form, current, now())
-            if (current == null) {
+            val id = if (current == null) {
                 ledger.addLoan(loan) { id -> LoanFormLogic.startRow(form, id, now()) }
             } else {
                 ledger.updateLoan(loan)
+                loan.id
             }
+            pictures.draft.commit(ReceiptOwner.Loan(id))
             done = true
             true
         }
@@ -267,8 +365,39 @@ class LoanEditorViewModel(
     fun delete() {
         val loan = existing ?: return
         viewModelScope.launch {
-            db.loanDao().delete(loan)
+            receiptStore?.deleteFiles(ledger.deleteLoan(loan))
             done = true
+        }
+    }
+
+    /** Puts a loan read from a loan app's screen into the form; what the screen did not show stays as it was. */
+    private fun apply(d: LoanDraft) {
+        takeAsIs = true
+        if (!isEdit) direction = d.direction
+        if (d.who.isNotBlank()) who.setTextAndPlaceCursorAtEnd(d.who)
+        d.amountCentavos?.let { amount.setTextAndPlaceCursorAtEnd(EntryFormLogic.plainAmount(it)) }
+        d.totalCentavos?.let { total.setTextAndPlaceCursorAtEnd(EntryFormLogic.plainAmount(it)) }
+        plan = d.plan
+        d.installmentCentavos?.let { installment.setTextAndPlaceCursorAtEnd(EntryFormLogic.plainAmount(it)) }
+        d.firstDay?.let { firstDay.setTextAndPlaceCursorAtEnd(it.toString()) }
+        d.secondDay?.let { secondDay.setTextAndPlaceCursorAtEnd(it.toString()) }
+        d.firstDueEpochDay?.let { dueDate = LocalDate.ofEpochDay(it) }
+        d.startEpochDay?.let { startDate = LocalDate.ofEpochDay(it) }
+        d.paidCount?.let { paidCount.setTextAndPlaceCursorAtEnd(it.toString()) }
+        val t = d.totalCentavos
+        val e = d.installmentCentavos
+        if (d.plan.inInstallments && t != null && e != null) months.setTextAndPlaceCursorAtEnd(LoanInstallments.months(t, e, d.plan).toString())
+        pictures.draft.addStaged(d.receiptFile)
+    }
+
+    /** "Fill in from a screenshot" on the loan form. */
+    fun fillFromScreenshot(bytes: ByteArray) {
+        viewModelScope.launch {
+            pictures.readScreenshot(bytes) { result ->
+                val d = result.offers.filterIsInstance<Offer.Loan>().firstOrNull()?.draft ?: return@readScreenshot false
+                apply(d.copy(receiptFile = null))
+                true
+            }
         }
     }
 }
@@ -295,13 +424,21 @@ data class LoanEditorUi(
     val remindersOn: Boolean = true,
     /** Goes up at each Save refused for a problem (see FitakaScreen's reveal). */
     val refusedSaves: Int = 0,
+    /** Under the months box: how many payments of how much. */
+    val monthsNote: String? = null,
 )
 
 @Composable
-fun LoanEditorRoute(loanId: Long?, onDone: () -> Unit) {
+fun LoanEditorRoute(loanId: Long?, onDone: () -> Unit, draft: LoanDraft? = null) {
     val container = LocalAppContainer.current
     val today by container.dayClock.today.collectAsStateWithLifecycle()
-    val vm = viewModel { LoanEditorViewModel(container.database, container.ledger, container.dayClock.today.value, loanId) }
+    val vm = viewModel {
+        LoanEditorViewModel(
+            container.database, container.ledger, container.dayClock.today.value, loanId,
+            draft = draft, receiptStore = container.receipts, screenshots = { container.assistant.screenshotReader() },
+        )
+    }
+    val canRead by container.assistant.ready.collectAsStateWithLifecycle(initialValue = false)
     val wallets by vm.wallets.collectAsStateWithLifecycle()
     val remindersOn by container.settings.remindersOn.collectAsStateWithLifecycle(initialValue = true)
     LaunchedEffect(vm.done) { if (vm.done) onDone() }
@@ -316,13 +453,15 @@ fun LoanEditorRoute(loanId: Long?, onDone: () -> Unit) {
             wallets = wallets, walletId = vm.walletId, moneyChosen = vm.moneyChosen, today = today,
             problems = vm.problems, moneyProblem = vm.moneyProblem,
             markedSettled = vm.existing?.closedAt != null, paidInFull = vm.paidInFull, canDelete = vm.isEdit && !vm.hasEntries,
-            remind = vm.remind, remindersOn = remindersOn,
+            remind = vm.remind, remindersOn = remindersOn, monthsNote = vm.monthsNote,
         ),
-        who = vm.who, amount = vm.amount, total = vm.total, installment = vm.installment, note = vm.note,
+        who = vm.who, amount = vm.amount, total = vm.total, installment = vm.installment, note = vm.note, months = vm.months,
         firstDay = vm.firstDay, secondDay = vm.secondDay, paidCount = vm.paidCount, paidAmount = vm.paidAmount,
         onDirection = vm::selectDirection, onStartDate = vm::selectStartDate, onPlan = vm::selectPlan, onDueDate = vm::selectDueDate,
         onMoney = vm::selectMoney, onSave = vm::save, onToggleSettled = vm::toggleSettled, onDelete = vm::delete, onBack = onDone,
         onRemind = vm::selectRemind,
+        pictures = vm.pictures.ui(canRead),
+        pictureActions = FormPicturesActions(onPicture = { vm.pictures.draft.add(it) }, onRemove = vm.pictures.draft::remove, onScreenshot = { vm.fillFromScreenshot(it) }),
     )
 }
 
@@ -349,6 +488,9 @@ fun LoanEditorContent(
     secondDay: TextFieldState = remember { TextFieldState("31") },
     paidCount: TextFieldState = remember { TextFieldState() },
     paidAmount: TextFieldState = remember { TextFieldState() },
+    months: TextFieldState = remember { TextFieldState() },
+    pictures: FormPicturesUi = FormPicturesUi(),
+    pictureActions: FormPicturesActions = FormPicturesActions.None,
 ) {
     val c = FitakaTheme.colors
     val type = MaterialTheme.typography
@@ -389,6 +531,7 @@ fun LoanEditorContent(
     ) {
         // Which way the money went cannot change later: the payments already logged depend on it.
         if (!ui.isEdit) {
+            screenshotItem(pictures, pictureActions)
             item(key = "direction") {
                 FlowRow(horizontalArrangement = chips, verticalArrangement = chips) {
                     LoanDirection.entries.forEach { FitakaChip(it.label, selected = it == ui.direction, onClick = { onDirection(it) }) }
@@ -443,6 +586,14 @@ fun LoanEditorContent(
         }
         if (ui.plan.inInstallments) {
             val monthly = ui.plan == LoanPlan.MONTHLY
+            item(key = "months") {
+                FitakaTextField(
+                    state = months, label = MONTHS_LABEL, placeholder = "e.g. 12",
+                    supportingText = ui.monthsNote ?: MONTHS_HINT,
+                    inputTransformation = MonthsInput,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            }
             item(key = "installment") {
                 FitakaTextField(
                     state = installment, label = if (monthly) "How much each month" else "How much each time", placeholder = "0.00", prefix = Peso.SIGN,
@@ -510,6 +661,7 @@ fun LoanEditorContent(
                 )
             }
         }
+        picturesItem(pictures, pictureActions)
         item(key = "note") { FitakaTextField(state = note, label = "Note", placeholder = "Optional") }
 
         if (ui.isEdit) {

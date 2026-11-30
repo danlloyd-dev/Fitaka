@@ -1,0 +1,199 @@
+package com.pitakaview.app.ui
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.core.app.ActivityOptionsCompat
+import com.pitakaview.app.assistant.AssistantText
+import com.pitakaview.app.assistant.BrainTurn
+import com.pitakaview.app.assistant.ScriptedBrain
+import com.pitakaview.app.assistant.modelOnPhone
+import com.pitakaview.app.domain.LoanPlan
+import com.pitakaview.app.receipts.ReceiptOwner
+import com.pitakaview.app.receipts.TestPictures
+import com.pitakaview.app.ui.components.ASSISTANT_BUTTON_TAG
+import com.pitakaview.app.ui.receipts.ADD_PICTURE
+import com.pitakaview.app.ui.receipts.PICTURE_TAG
+import com.pitakaview.app.ui.receipts.READ_SCREENSHOT
+import com.pitakaview.app.ui.utang.MONTHS_LABEL
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.time.LocalDate
+
+/**
+ * Pictures and screenshots through the real app (the owner's ask, 2026-11-30): a picture kept with a new entry and
+ * gone with it; a loan app's screenshot read in the chat into a filled-in loan form; a receipt read on the entry
+ * form. Android's photo picker and the model are stand-ins; the pictures are real (drawn on the spot). A tall
+ * screen keeps the forms in view.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w390dp-h1500dp-xhdpi")
+class ScreenshotFlowTest : FlowTestBase() {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private lateinit var picked: File
+
+    /** Android's photo picker, answering with [picked]. */
+    private val picker = object : ActivityResultRegistry() {
+        override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
+            dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(Uri.fromFile(picked)))
+        }
+    }
+
+    @Composable
+    override fun Surroundings(content: @Composable () -> Unit) {
+        val owner = remember { object : ActivityResultRegistryOwner { override val activityResultRegistry: ActivityResultRegistry = picker } }
+        CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner, content = content)
+    }
+
+    private val brain = ScriptedBrain { _, _ -> BrainTurn("") }
+
+    @Before
+    fun standIns() {
+        picked = File(tmp.root, "screenshot.png").apply { writeBytes(TestPictures.png(1080, 2400)) }
+        container.assistantBrain = brain
+    }
+
+    @After
+    fun clean() {
+        container.assistantFiles.delete()
+    }
+
+    private fun assistantReady() {
+        modelOnPhone(container.assistantFiles)
+        runBlocking { container.settings.setAssistantOn(true) }
+    }
+
+    private fun pictures() = rule.onAllNodesWithTag(PICTURE_TAG).fetchSemanticsNodes().size
+    private fun scrollTo(text: String) = rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(text, substring = true))
+    private fun box(label: String) = rule.onNode(hasSetTextAction() and hasContentDescription(label))
+    private fun textIn(label: String) = box(label).fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text
+
+    @Test
+    fun aPictureIsKeptWithANewEntryAndGoesWithIt() {
+        start()
+        tapButton("Add transaction")
+        field(0).performTextInput("150")
+        rule.onNode(hasText("Food") and isSelectable()).performClick()
+        box("Note").performTextInput("jeep ride")
+        assertFalse("no assistant: no screenshot reading offered", shows(READ_SCREENSHOT))
+        scrollTo(ADD_PICTURE)
+        tapButton(ADD_PICTURE)
+        rule.waitUntil(5_000) { pictures() == 1 }
+        tapButton("Save")
+        rule.waitUntil(5_000) { entries().any { it.amountCentavos == 15_000L } }
+        val id = entries().first { it.amountCentavos == 15_000L }.id
+        // The picture is kept just after the entry itself is written.
+        rule.waitUntil(5_000) { runBlocking { container.receipts.of(ReceiptOwner.Entry(id)) }.size == 1 }
+        val kept = runBlocking { container.receipts.of(ReceiptOwner.Entry(id)) }.single()
+        val file = container.receipts.files.file(kept.fileName)
+        assertTrue(file.exists())
+
+        // Opened again: the picture is there. Deleted: the picture goes with it.
+        rule.onNode(hasText("jeep ride", substring = true) and hasClickAction()).performClick()
+        waitFor("Edit entry")
+        rule.waitUntil(5_000) { pictures() == 1 }
+        scrollTo("Delete entry")
+        tapButton("Delete entry")
+        tapButton("Yes, delete")
+        rule.waitUntil(5_000) { entries().none { it.id == id } }
+        rule.waitUntil(5_000) { !file.exists() }
+        assertTrue(runBlocking { container.database.receiptDao().allFileNames() }.isEmpty())
+    }
+
+    @Test
+    fun aLoanAppScreenshotInTheChatFillsInANewLoan() {
+        assistantReady()
+        brain.imageAnswer = {
+            """{"kind":"loan","lender":"Kasama Lending","total_to_pay":19053.24,"installment":1587.77,"installments":12,
+                "installments_paid":6,"next_due_date":"2026-12-10"}"""
+        }
+        start()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTag(ASSISTANT_BUTTON_TAG).fetchSemanticsNodes().size == 1 }
+        rule.onNodeWithTag(ASSISTANT_BUTTON_TAG).performClick()
+        waitFor(AssistantText.READ_SCREENSHOT)
+        rule.onNode(hasText(AssistantText.READ_SCREENSHOT) and hasClickAction()).performClick()
+        waitFor(AssistantText.CHECK_AND_SAVE)
+        assertTrue(shows("A loan from Kasama Lending of ₱19,053.24 to pay back, 12 payments of ₱1,587.77 a month, 6 already paid"))
+        assertTrue("it says what the screen did not show", shows("Type how much you borrowed"))
+        assertEquals("the model was shown the smaller copy", 1, brain.images.size)
+
+        tapButton(AssistantText.CHECK_AND_SAVE)
+        waitFor(MONTHS_LABEL)
+        assertEquals("Kasama Lending", textIn("From whom"))
+        assertEquals("19053.24", textIn("Total to pay back, with interest"))
+        assertEquals("1587.77", textIn("How much each month"))
+        assertEquals("12", textIn(MONTHS_LABEL))
+        assertEquals("6", textIn("Months already paid"))
+        assertEquals("the screenshot comes along as the loan's picture", 1, pictures())
+
+        box("How much you borrowed").performTextInput("16000")
+        rule.onNode(hasText("No wallet") and isSelectable()).performClick()
+        tapButton("Save")
+        rule.waitUntil(10_000) { loans().size == 1 }
+        val loan = loans().single().loan
+        assertEquals(1_905_324L, loan.totalPayableCentavos)
+        assertEquals(1_600_000L, loan.principalCentavos)
+        assertEquals(158_777L, loan.installmentCentavos)
+        assertEquals(LocalDate.of(2026, 6, 10), loan.dueDate)
+        assertEquals("six payments before Fitaka", 6 * 158_777L, loan.paidBeforeCentavos)
+        assertEquals(1, runBlocking { container.receipts.of(ReceiptOwner.Loan(loan.id)) }.size)
+        assertEquals(LoanPlan.MONTHLY, com.pitakaview.app.domain.LoanFormLogic.fromEntity(loan).plan)
+    }
+
+    @Test
+    fun aReceiptIsReadOnTheEntryFormAndKeptAsItsPicture() {
+        assistantReady()
+        brain.imageAnswer = { """{"kind":"spending","amount":1250.50,"what":"Jollibee","app":"Cash"}""" }
+        start()
+        tapButton("Add transaction")
+        waitFor(READ_SCREENSHOT)
+        tapButton(READ_SCREENSHOT)
+        waitFor("Read from your screenshot: check every part before you save.")
+        // The pictures are near the end of the form: scrolled to, as on the phone.
+        scrollTo(ADD_PICTURE)
+        rule.waitUntil(5_000) { pictures() == 1 }
+        tapButton("Save")
+        rule.waitUntil(5_000) { entries().any { it.amountCentavos == 125_050L } }
+        val saved = entries().first { it.amountCentavos == 125_050L }
+        assertEquals("Food", saved.categoryName)
+        assertEquals("Cash", saved.fromWalletName)
+        assertEquals("Jollibee", saved.note)
+        // The picture is kept just after the entry itself is written.
+        rule.waitUntil(5_000) { runBlocking { container.receipts.of(ReceiptOwner.Entry(saved.id)) }.size == 1 }
+    }
+}

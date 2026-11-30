@@ -29,6 +29,10 @@ open class FitakaApp : Application(), Configuration.Provider {
         super.onCreate()
         container = AppContainer(this)
         // Starter categories and a Cash wallet on first launch; a no-op afterwards (two COUNT queries).
-        appScope.launch { DefaultData.seedIfEmpty(container.database, Instant.now()) }
+        appScope.launch {
+            DefaultData.seedIfEmpty(container.database, Instant.now())
+            // Pictures whose entry is gone (an import taken out, an older backup restored). One query, one listing.
+            container.receipts.sweep()
+        }
     }
 }

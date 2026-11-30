@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Android's own Google backup (the owner's choice, 2026-11-30), Android 12 and later. Only what is listed here
+    goes: the entries database (with its write-ahead log, so the newest entries are in it) and the settings file.
+    Everything else stays on the phone: the assistant's 3.66 GB model (it would break the 25 MB limit), update
+    downloads, WorkManager's own records (the reminder check is lined up again when the app opens) and caches.
+
+    Cloud backups only where Android can encrypt them end to end with the phone's screen lock. The names are the
+    ones on the owner's phone (StoredNamesTest and BackupRulesTest hold them).
+-->
+<data-extraction-rules>
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <include domain="database" path="pitakaview.db" />
+        <include domain="database" path="pitakaview.db-wal" />
+        <include domain="file" path="datastore/settings.preferences_pb" />
+    </cloud-backup>
+    <!-- Moving to a new phone with a cable or over Wi-Fi: the same files. -->
+    <device-transfer>
+        <include domain="database" path="pitakaview.db" />
+        <include domain="database" path="pitakaview.db-wal" />
+        <include domain="file" path="datastore/settings.preferences_pb" />
+    </device-transfer>
+</data-extraction-rules>

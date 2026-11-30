@@ -1,5 +1,7 @@
 package com.pitakaview.app.ui
 
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasScrollToNodeAction
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -156,6 +158,8 @@ class BackupFlowTest : FlowTestBase() {
         start()
         addExpense(25_000, note = "lunch, with Tita")
         openBackupScreen()
+        // Below the online backup card (2026-11-30), so it is scrolled to, as on the phone.
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Export to a spreadsheet"))
         rule.onNode(hasText("Export to a spreadsheet") and hasClickAction()).assertIsDisplayed().performClick()
         waitFor("Exported 1 entry.")
 

@@ -102,6 +102,21 @@ fun FitakaIconButton(
     size: Dp = 44.dp,
 ) {
     val c = FitakaTheme.colors
+    FitakaRoundButton(contentDescription, onClick, modifier, size) {
+        Icon(icon, contentDescription = null, tint = c.ink, modifier = Modifier.size(icon.sizeFor(22.dp, more = 2.dp)))
+    }
+}
+
+/** [FitakaIconButton]'s round outlined button around any small drawing (the assistant's alkansya). */
+@Composable
+fun FitakaRoundButton(
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp,
+    content: @Composable () -> Unit,
+) {
+    val c = FitakaTheme.colors
     val interaction = remember { MutableInteractionSource() }
     val shadow = 3.dp
     val depth by rememberPressDepth(interaction)
@@ -116,6 +131,6 @@ fun FitakaIconButton(
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = null, tint = c.ink, modifier = Modifier.size(icon.sizeFor(22.dp, more = 2.dp)))
+        content()
     }
 }

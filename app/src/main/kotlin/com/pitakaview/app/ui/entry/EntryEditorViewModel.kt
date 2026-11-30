@@ -1,5 +1,14 @@
 package com.pitakaview.app.ui.entry
 
+import com.pitakaview.app.ui.receipts.screenshotItem
+import com.pitakaview.app.ui.receipts.picturesItem
+import com.pitakaview.app.ui.receipts.FormPicturesUi
+import com.pitakaview.app.ui.receipts.FormPicturesActions
+import com.pitakaview.app.ui.receipts.FormPictures
+import com.pitakaview.app.receipts.Receipts
+import com.pitakaview.app.receipts.ReceiptOwner
+import com.pitakaview.app.assistant.ScreenshotReader
+import com.pitakaview.app.assistant.Offer
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.derivedStateOf
@@ -9,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.pitakaview.app.assistant.EntryDraft
 import com.pitakaview.app.data.db.FitakaDatabase
 import com.pitakaview.app.data.db.entity.BaonEntity
 import com.pitakaview.app.data.db.entity.CategoryEntity
@@ -46,12 +56,19 @@ class EntryEditorViewModel(
     startKind: EntryKind,
     payScheduleId: Long? = null,
     startBaonId: Long? = null,
+    /** An entry the assistant filled in from a sentence: the form starts from it, and only Save stores it. */
+    draft: EntryDraft? = null,
+    private val receiptStore: Receipts? = null,
+    screenshots: (() -> ScreenshotReader)? = null,
     private val now: () -> Instant = Instant::now,
 ) : ViewModel() {
 
     val isEdit = transactionId != null
     val amount = TextFieldState()
     val note = TextFieldState()
+
+    /** The entry's pictures, and "Fill in from a screenshot". */
+    val pictures = FormPictures(receiptStore, screenshots)
 
     var kind by mutableStateOf(startKind)
         private set
@@ -144,6 +161,7 @@ class EntryEditorViewModel(
                     baonId = form.baonId
                     if (form.ownMove) ownMove = true
                     paydayName = form.payScheduleId?.let { db.payScheduleDao().get(it) }?.name
+                    pictures.draft.load(ReceiptOwner.Entry(tx.id))
                 }
             } else {
                 // Offer the wallet used last time; fall back to the first wallet.
@@ -164,6 +182,19 @@ class EntryEditorViewModel(
                 startBaonId?.let { db.baonDao().observe(it).first() }?.let { baon ->
                     baonId = baon.id
                     baon.walletId?.takeIf { it in active }?.let { fromWalletId = it }
+                }
+                // Filled in by the assistant. A wallet or category that is gone since is left to the owner to pick.
+                draft?.let { d ->
+                    kind = d.kind
+                    d.amountCentavos?.let { amount.setTextAndPlaceCursorAtEnd(EntryFormLogic.plainAmount(it)) }
+                    note.setTextAndPlaceCursorAtEnd(d.note)
+                    val kindOfCategory = if (d.kind == EntryKind.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
+                    categoryId = d.categoryId?.let { db.categoryDao().get(it) }?.takeIf { !it.isArchived && it.kind == kindOfCategory }?.id
+                    d.fromWalletId?.takeIf { it in active }?.let { fromWalletId = it }
+                    d.toWalletId?.takeIf { it in active }?.let { toWalletId = it }
+                    if (d.kind == EntryKind.TRANSFER && toWalletId == fromWalletId) toWalletId = active.firstOrNull { it != fromWalletId }
+                    d.dateEpochDay?.let { date = LocalDate.ofEpochDay(it) }
+                    pictures.draft.addStaged(d.receiptFile)
                 }
             }
             loaded = true
@@ -226,13 +257,14 @@ class EntryEditorViewModel(
         }
         saving.launch(viewModelScope) {
             val tx = EntryFormLogic.toTransaction(form, existing, now())
+            val id: Long
             try {
                 val was = existing
-                when {
+                id = when {
                     was == null -> ledger.add(tx)
                     // A half that is no longer one takes its other half back with it, in one step.
-                    was.purpose.isOwnMove -> ledger.updateHalf(was, tx)
-                    else -> ledger.update(tx)
+                    was.purpose.isOwnMove -> ledger.updateHalf(was, tx).let { tx.id }
+                    else -> ledger.update(tx).let { tx.id }
                 }
             } catch (e: IllegalArgumentException) {
                 // The ledger refused the row. Say so instead of closing as if it had been saved.
@@ -240,6 +272,7 @@ class EntryEditorViewModel(
                 return@launch false
             }
             (tx.fromWalletId ?: tx.toWalletId)?.let { settings.setLastWalletId(it) }
+            pictures.draft.commit(ReceiptOwner.Entry(id))
             done = true
             true
         }
@@ -248,8 +281,29 @@ class EntryEditorViewModel(
     fun delete() {
         val tx = existing ?: return
         viewModelScope.launch {
-            ledger.delete(tx)
+            // Its pictures' rows go with it; their files are deleted once the entry is gone.
+            val pictures = ledger.delete(tx)
+            receiptStore?.deleteFiles(pictures)
             done = true
+        }
+    }
+
+    /** Puts an entry read from a screenshot into the form; any part it could not read stays as it was. */
+    fun fillFromScreenshot(bytes: ByteArray) {
+        viewModelScope.launch {
+            pictures.readScreenshot(bytes) { result ->
+                val d = result.offers.filterIsInstance<Offer.Entry>().firstOrNull()?.draft ?: return@readScreenshot false
+                if (!kindLocked && ownMove == null) selectKind(d.kind)
+                d.amountCentavos?.let { amount.setTextAndPlaceCursorAtEnd(EntryFormLogic.plainAmount(it)) }
+                if (d.note.isNotBlank() && note.text.isBlank()) note.setTextAndPlaceCursorAtEnd(d.note)
+                val categories = if (kind == EntryKind.INCOME) incomeCategories.value else expenseCategories.value
+                d.categoryId?.takeIf { id -> categories.any { it.id == id } }?.let { categoryId = it }
+                val ids = wallets.value.map { it.id }
+                d.fromWalletId?.takeIf { it in ids }?.let { fromWalletId = it }
+                d.toWalletId?.takeIf { it in ids }?.let { toWalletId = it }
+                d.dateEpochDay?.let { date = LocalDate.ofEpochDay(it) }
+                true
+            }
         }
     }
 }

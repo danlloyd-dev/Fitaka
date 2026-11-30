@@ -7,17 +7,26 @@
     <!-- The app lock: lets the app show the phone's own fingerprint / face / PIN question. The app is only
          told yes or no; it never sees a fingerprint or a PIN. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-    <!-- Updates (the owner's choice, 2026-11-27): only to ask GitHub for a new version and download it. No entry,
-         amount or setting is ever sent anywhere; a switch in Settings turns it off. -->
+    <!-- Updates (the owner's choice, 2026-11-27): only to ask GitHub for a new version and download it. And, only
+         if the owner turns the assistant on (2026-11-30), to download its model from Hugging Face once. No entry,
+         amount or setting is ever sent anywhere; the assistant runs on the phone. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- To hand a downloaded update to Android's installer. The phone still asks the owner once to allow it. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- So that an update of this app by itself installs without a second question (Android 12 and later). -->
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- The assistant's 3.66 GB model download keeps going while the app is closed: it runs as foreground work
+         (WorkManager's own service, of the data sync type). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
+    <!-- allowBackup: Android's own Google backup (the owner's choice, 2026-11-30): the entries and the settings
+         only, encrypted with the screen lock; see res/xml/data_extraction_rules.xml. -->
     <application
         android:name=".FitakaApp"
-        android:allowBackup="false"
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -63,6 +72,18 @@
                 android:value="androidx.startup"
                 tools:node="remove" />
         </provider>
+
+        <!-- The assistant's model download runs in WorkManager's foreground service; Android 14 and later want
+             its type said here. -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
+
+        <!-- The assistant's model runner uses the phone's GPU through these system libraries when they are there
+             (LiteRT-LM's Android guide). Not required: without them it runs on the CPU. -->
+        <uses-native-library android:name="libvndksupport.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
     </application>
 
 </manifest>

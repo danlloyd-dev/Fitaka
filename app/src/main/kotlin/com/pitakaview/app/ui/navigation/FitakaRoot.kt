@@ -1,5 +1,12 @@
 package com.pitakaview.app.ui.navigation
 
+import com.pitakaview.app.assistant.Offer
+import com.pitakaview.app.assistant.MoveDraft
+import com.pitakaview.app.assistant.LoanDraft
+import com.pitakaview.app.assistant.EntryDraft
+import com.pitakaview.app.ui.assistant.AssistantRoute
+import com.pitakaview.app.ui.assistant.rememberAssistantSettings
+import com.pitakaview.app.ui.components.LocalOpenAssistant
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.tween
@@ -100,17 +107,21 @@ import kotlinx.serialization.Serializable
     val payScheduleId: Long? = null,
     /** With [baonId], new spending starts charged to that baon. */
     val baonId: Long? = null,
+    /** An entry the assistant filled in: a new entry starts from it (only Save stores it). */
+    val draft: EntryDraft? = null,
 ) : NavKey
 @Serializable data class LoanKey(val loanId: Long) : NavKey
-@Serializable data class LoanEditorKey(val loanId: Long? = null) : NavKey
+/** With [draft], a new loan starts filled in from a loan app's screenshot. */
+@Serializable data class LoanEditorKey(val loanId: Long? = null, val draft: LoanDraft? = null) : NavKey
 @Serializable data class GoalKey(val goalId: Long) : NavKey
 @Serializable data class GoalEditorKey(val goalId: Long? = null) : NavKey
 @Serializable data class BaonKey(val baonId: Long) : NavKey
 @Serializable data class BaonEditorKey(val baonId: Long? = null) : NavKey
 
 /** A new entry of [purpose] for the loan, goal or baon [linkId]. Existing ones open through [EntryEditorKey]. */
-@Serializable data class MoveEditorKey(val purpose: TxPurpose, val linkId: Long) : NavKey
+@Serializable data class MoveEditorKey(val purpose: TxPurpose, val linkId: Long, val draft: MoveDraft? = null) : NavKey
 @Serializable data object SearchKey : NavKey
+@Serializable data object AssistantKey : NavKey
 @Serializable data object SummaryKey : NavKey
 @Serializable data class PayScheduleEditorKey(val scheduleId: Long? = null) : NavKey
 @Serializable data object WalletsKey : NavKey
@@ -201,6 +212,9 @@ fun FitakaRoot(
         revealUpdates++
         onUpdatesOpened()
     }
+    // The assistant's button in every main page's header, only while the owner has it switched on.
+    val assistantOn by container.assistant.on.collectAsStateWithLifecycle(initialValue = false)
+    val openAssistant: (() -> Unit)? = if (assistantOn) ({ backStack.open(AssistantKey) }) else null
     val haze = rememberHazeState()
     val density = LocalDensity.current
     var barHeight by remember { mutableStateOf(0.dp) }
@@ -227,6 +241,7 @@ fun FitakaRoot(
         LocalHazeState provides haze,
         LocalBottomBarPadding provides if (currentTab != null) barHeight else 0.dp,
         LocalUpdateWaiting provides (updateWaiting != null),
+        LocalOpenAssistant provides openAssistant,
     ) {
         // Android's "Do you want to update this app?", when it asks after all, goes on screen from here.
         UpdateQuestionHost()
@@ -255,6 +270,18 @@ fun FitakaRoot(
                             onOpenSummary = { backStack.open(SummaryKey) },
                         )
                     }
+                    entry<AssistantKey> { key ->
+                        AssistantRoute(
+                            onBack = { backStack.close(key) },
+                            onOpenOffer = { offer ->
+                                when (offer) {
+                                    is Offer.Entry -> backStack.open(EntryEditorKey(startKind = offer.draft.kind, draft = offer.draft))
+                                    is Offer.Payment -> backStack.open(MoveEditorKey(TxPurpose.LOAN_PAYMENT, offer.loanId, offer.draft))
+                                    is Offer.Loan -> backStack.open(LoanEditorKey(draft = offer.draft))
+                                }
+                            },
+                        )
+                    }
                     entry<SummaryKey> { key ->
                         SummaryRoute(onBack = { backStack.close(key) })
                     }
@@ -277,7 +304,7 @@ fun FitakaRoot(
                         )
                     }
                     entry<LoanEditorKey> { key ->
-                        LoanEditorRoute(key.loanId, onDone = { backStack.close(key) })
+                        LoanEditorRoute(key.loanId, onDone = { backStack.close(key) }, draft = key.draft)
                     }
                     entry<GoalKey> { key ->
                         GoalDetailRoute(
@@ -307,7 +334,7 @@ fun FitakaRoot(
                         BaonEditorRoute(key.baonId, onDone = { backStack.close(key) })
                     }
                     entry<MoveEditorKey> { key ->
-                        MoveEditorRoute(transactionId = null, purpose = key.purpose, linkId = key.linkId, onDone = { backStack.close(key) })
+                        MoveEditorRoute(transactionId = null, purpose = key.purpose, linkId = key.linkId, onDone = { backStack.close(key) }, draft = key.draft)
                     }
                     entry<BackupKey> { key ->
                         BackupRoute(onBack = { backStack.close(key) })
@@ -360,6 +387,7 @@ fun FitakaRoot(
                         val reminders = rememberReminderSettings()
                         val lock = rememberLockSettings()
                         val update = rememberUpdateControls()
+                        val assistant = rememberAssistantSettings()
                         SettingsScreen(
                             appearance, onThemeChange, onDarkModeChange,
                             onBack = { backStack.close(key) },
@@ -382,6 +410,10 @@ fun FitakaRoot(
                             onAllowInstalling = update.onAllow,
                             onAllowUpdateNotifications = update.onAllowNotifications,
                             revealUpdates = revealUpdates,
+                            assistant = assistant.ui,
+                            onAssistantChange = assistant.onChange,
+                            onAssistantDownload = assistant.onDownload,
+                            onAssistantRemove = assistant.onRemove,
                         )
                     }
                     entry<EntryEditorKey> { key ->
@@ -389,6 +421,7 @@ fun FitakaRoot(
                             key.transactionId, key.startKind, key.payScheduleId, key.baonId,
                             onDone = { backStack.close(key) },
                             onOpenWallets = { backStack.open(WalletsKey) },
+                            draft = key.draft,
                         )
                     }
                     entry<WalletsKey> { key ->

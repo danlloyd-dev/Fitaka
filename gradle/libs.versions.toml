@@ -20,8 +20,14 @@ lifecycle = "2.11.1"
 serialization = "1.13.0"
 haze = "2.1.0"
 roborazzi = "1.79.0"
+# The assistant's on-phone model runner (Google Maven, release 0.20.0, checked 2026-11-30) and the JSON
+# library it already brings (gson 2.14.0 in its POM), named here because the app uses it directly too.
+litertlm = "0.20.0"
+gson = "2.14.0"
 
 [libraries]
+litertlm-android = { module = "com.google.ai.edge.litertlm:litertlm-android", version.ref = "litertlm" }
+gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
 androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
 androidx-compose-material3 = { module = "androidx.compose.material3:material3" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }

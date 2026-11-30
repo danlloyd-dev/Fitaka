@@ -1,5 +1,6 @@
 package com.pitakaview.app.data
 
+import com.pitakaview.app.data.db.FITAKA_DB_IDENTITY_V2
 import androidx.room3.Room
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
@@ -39,10 +40,13 @@ class DatabaseUpgradeTest {
     private val layoutDir = File("schemas/com.pitakaview.app.data.db.FitakaDatabase")
 
     /** A version 1 database file, as Room 3.0.3 wrote it for 0.1.0 to 1.1.0. */
-    private fun versionOneFile(): File {
-        val file = File(tmp.root, "pitakaview.db")
-        val layout = JSONObject(File(layoutDir, "1.json").readText()).getJSONObject("database")
-        assertEquals(1, layout.getInt("version"))
+    private fun versionOneFile(): File = versionFile(1)
+
+    /** A database file of layout [version], as Room wrote it, with the same loan, wallet and payment in it. */
+    private fun versionFile(version: Int): File {
+        val file = File(tmp.root, "pitakaview-$version.db")
+        val layout = JSONObject(File(layoutDir, "$version.json").readText()).getJSONObject("database")
+        assertEquals(version, layout.getInt("version"))
         BundledSQLiteDriver().open(file.absolutePath).use { c ->
             val entities = layout.getJSONArray("entities")
             for (i in 0 until entities.length()) {
@@ -54,7 +58,7 @@ class DatabaseUpgradeTest {
             }
             val setup = layout.getJSONArray("setupQueries")
             for (i in 0 until setup.length()) c.run(setup.getString(i))
-            c.run("PRAGMA user_version = 1")
+            c.run("PRAGMA user_version = $version")
             // What 1.1.0 stored: a wallet, a monthly loan from before the app, and one payment from the wallet.
             c.run("INSERT INTO wallets (id, name, type, provider, openingBalanceCentavos, sortOrder, isArchived, createdAt) VALUES (1, 'Cash', 'CASH', 'NONE', 500000, 0, 0, 0)")
             c.run(
@@ -106,8 +110,28 @@ class DatabaseUpgradeTest {
         db.close()
     }
 
+    /** Version 2 (1.2.0, the version released before pictures): the same loan, and the new receipts table empty. */
     @Test
-    fun afterTheUpgradeTheFileIsVersionTwoWithItsFingerprint() = runBlocking {
+    fun aVersionTwoDatabaseOpensAtTheNewestVersionWithEverythingKeptAndNoPictures() = runBlocking {
+        val file = versionFile(2)
+        BundledSQLiteDriver().open(file.absolutePath).use { c ->
+            assertEquals(FITAKA_DB_IDENTITY_V2, c.text("SELECT identity_hash FROM room_master_table WHERE id = 42"))
+        }
+        val db = open(file)
+        val loan = db.loanDao().observeWithPaid(7).first()!!
+        assertEquals("Tita Baby", loan.loan.counterparty)
+        assertEquals(100_000L, loan.paidCentavos)
+        assertEquals(emptyList<String>(), db.receiptDao().allFileNames())
+        db.close()
+        BundledSQLiteDriver().open(file.absolutePath).use { c ->
+            assertEquals(FITAKA_DB_VERSION.toString(), c.text("PRAGMA user_version"))
+            assertEquals(FITAKA_DB_IDENTITY, c.text("SELECT identity_hash FROM room_master_table WHERE id = 42"))
+            assertEquals("ok", c.text("PRAGMA integrity_check"))
+        }
+    }
+
+    @Test
+    fun afterTheUpgradeTheFileIsTheNewestVersionWithItsFingerprint() = runBlocking {
         val file = versionOneFile()
         open(file).apply { loanDao().observeOpen().first(); close() }
         BundledSQLiteDriver().open(file.absolutePath).use { c ->

@@ -1,5 +1,8 @@
 package com.pitakaview.app.ui.importing
 
+import androidx.compose.runtime.remember
+import com.pitakaview.app.assistant.AssistantText
+import com.pitakaview.app.assistant.ModelState
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentResolver
@@ -232,7 +235,10 @@ fun readPicked(resolver: ContentResolver, uri: Uri): PickedFile? = try {
 fun ImportRoute(onBack: () -> Unit) {
     val container = LocalAppContainer.current
     val context = LocalContext.current
-    val vm = viewModel { ImportViewModel(container.database, container.ledger, container.pdfTextReader) }
+    val vm = viewModel { ImportViewModel(container.database, container.ledger, container.pdfTextReader, sorter = { container.assistant.importSorter() }) }
+    // The assistant sorts lines only when it is on and its model is on the phone.
+    val assistantOn by container.assistant.on.collectAsStateWithLifecycle(initialValue = false)
+    val model by remember { container.assistant.model }.collectAsStateWithLifecycle(initialValue = ModelState.Missing)
     val wallets by vm.wallets.collectAsStateWithLifecycle()
     val batches by vm.batches.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -257,6 +263,9 @@ fun ImportRoute(onBack: () -> Unit) {
         onChooseFile = { pick.launch(arrayOf("*/*")) },
         onToggle = vm::toggle, onShowChoices = vm::showChoices, onCategory = vm::setCategory, onDirection = vm::setDirection, onOwnMove = vm::setOwnMove, onFlip = vm::flip,
         onImport = vm::importPicked, onCancel = vm::cancel, onUndo = vm::undo, onUnlockPdf = vm::unlockPdf,
+        onSort = if (assistantOn && model == ModelState.Ready) vm::sortWithAssistant else null,
+        sortable = (vm.stage as? ImportStage.Review)?.let { vm.unsorted(it).size } ?: 0,
+        sorting = vm.sorting, sortNote = vm.sortNote,
         onCopy = { text ->
             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("$APP_NAME statement layout", text))
         },
@@ -289,6 +298,11 @@ fun ImportContent(
     onCopy: (String) -> Unit,
     onBack: () -> Unit,
     zone: ZoneId = ZoneId.systemDefault(),
+    /** Asks the assistant to sort the lines the word list could not place; null while it is off or not ready. */
+    onSort: (() -> Unit)? = null,
+    sortable: Int = 0,
+    sorting: Boolean = false,
+    sortNote: String? = null,
 ) {
     val c = FitakaTheme.colors
     val type = MaterialTheme.typography
@@ -407,6 +421,16 @@ fun ImportContent(
                             checked = stage.flipped,
                             onCheckedChange = { onFlip() },
                         )
+                    }
+                }
+                if (onSort != null && (sortable > 0 || sortNote != null)) {
+                    item(key = "sort") {
+                        Column {
+                            if (sortable > 0) {
+                                FitakaButton(if (sorting) AssistantText.SORTING else AssistantText.SORT, onClick = onSort, modifier = Modifier.fillMaxWidth(), enabled = !sorting)
+                            }
+                            sortNote?.let { Text(it, style = type.bodySmall, color = c.inkMuted, modifier = Modifier.padding(start = 4.dp, top = 6.dp)) }
+                        }
                     }
                 }
                 items(stage.candidates.size, key = { "line-$it" }) { index ->

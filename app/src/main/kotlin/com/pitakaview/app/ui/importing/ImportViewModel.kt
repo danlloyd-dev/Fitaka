@@ -1,5 +1,8 @@
 package com.pitakaview.app.ui.importing
 
+import com.pitakaview.app.assistant.AssistantText
+import com.pitakaview.app.assistant.ImportSorter
+import com.pitakaview.app.assistant.LineToSort
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -109,6 +112,8 @@ class ImportViewModel(
     private val ledger: LedgerRepository,
     private val pdf: PdfTextReader,
     private val now: () -> Instant = Instant::now,
+    /** The assistant's line sorter, made when it is asked for (the assistant may be off). */
+    private val sorter: () -> ImportSorter? = { null },
 ) : ViewModel() {
     var stage by mutableStateOf<ImportStage>(ImportStage.Choose)
         private set
@@ -250,6 +255,57 @@ class ImportViewModel(
 
     fun showChoices(index: Int) {
         openLine = if (openLine == index) null else index
+    }
+
+    /** True while the assistant sorts lines. */
+    var sorting by mutableStateOf(false)
+        private set
+
+    /** What the last sort did, said under its button. */
+    var sortNote by mutableStateOf<String?>(null)
+        private set
+
+    /**
+     * The lines the word list could not place: the ones it gave its fallback category ("Other", else the
+     * first), which the assistant is asked to sort.
+     */
+    fun unsorted(review: ImportStage.Review): List<LineToSort> {
+        fun fallback(categories: List<CategoryEntity>) = (categories.firstOrNull { it.name.equals("other", ignoreCase = true) } ?: categories.firstOrNull())?.id
+        val spending = fallback(expenseCategories)
+        val income = fallback(incomeCategories)
+        return review.candidates.mapIndexedNotNull { i, line ->
+            val fallbackId = if (line.row.moneyIn) income else spending
+            if (line.canPick && line.categoryId == fallbackId) LineToSort(i, line.row.description, line.row.moneyIn) else null
+        }
+    }
+
+    /** Asks the assistant for a category for each unsorted line. The owner still checks every line before importing. */
+    fun sortWithAssistant() {
+        val review = stage as? ImportStage.Review ?: return
+        val sort = sorter() ?: return
+        if (sorting) return
+        val lines = unsorted(review)
+        if (lines.isEmpty()) return
+        sorting = true
+        sortNote = null
+        viewModelScope.launch {
+            val picks = try {
+                sort.sort(lines, expenseCategories, incomeCategories)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("FitakaAssistant", "Sorting imported lines failed", e)
+                emptyMap()
+            }
+            // Only lines still unsorted are changed: one the owner set while the assistant worked keeps their pick.
+            val now = stage as? ImportStage.Review
+            val stillUnsorted = now?.let { unsorted(it).map { l -> l.index }.toSet() } ?: emptySet()
+            // A pick of the fallback category again is no change, and is not counted as sorted.
+            val applied = picks.filter { (i, id) -> i in stillUnsorted && now?.candidates?.getOrNull(i)?.categoryId != id }
+            changeLines { all -> all.mapIndexed { i, line -> applied[i]?.let { line.copy(categoryId = it) } ?: line } }
+            sortNote = AssistantText.sorted(applied.size)
+            sorting = false
+        }
     }
 
     fun setCategory(index: Int, categoryId: Long) {

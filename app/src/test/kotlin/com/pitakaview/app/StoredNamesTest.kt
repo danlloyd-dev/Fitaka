@@ -1,5 +1,6 @@
 package com.pitakaview.app
 
+import com.pitakaview.app.data.db.FITAKA_DB_IDENTITY_V2
 import android.content.Context
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.test.core.app.ApplicationProvider
@@ -65,15 +66,17 @@ class StoredNamesTest {
     }
 
     /**
-     * Version 2 (2026-11-27: what was paid on a loan before the app, and loans paid twice a month). Its
-     * fingerprint is the one Room now checks at every opening; a backup of either version is checked
-     * against its own version's.
+     * Version 2 (2026-11-27: what was paid on a loan before the app, and loans paid twice a month) and version 3
+     * (2026-11-30: pictures kept with entries and loans). Version 3's fingerprint is the one Room now checks at every
+     * opening; a backup of any version is checked against its own version's.
      */
     @Test
     fun eachLayoutVersionKeepsItsFingerprint() {
         val two = File("schemas/com.pitakaview.app.data.db.FitakaDatabase/2.json").readText()
-        assertTrue(two.contains("\"identityHash\": \"$FITAKA_DB_IDENTITY\""))
-        assertEquals(mapOf(1 to FITAKA_DB_IDENTITY_V1, 2 to FITAKA_DB_IDENTITY), FITAKA_DB_IDENTITIES)
+        assertTrue(two.contains("\"identityHash\": \"$FITAKA_DB_IDENTITY_V2\""))
+        val three = File("schemas/com.pitakaview.app.data.db.FitakaDatabase/3.json").readText()
+        assertTrue(three.contains("\"identityHash\": \"$FITAKA_DB_IDENTITY\""))
+        assertEquals(mapOf(1 to FITAKA_DB_IDENTITY_V1, 2 to FITAKA_DB_IDENTITY_V2, 3 to FITAKA_DB_IDENTITY), FITAKA_DB_IDENTITIES)
     }
 
     /** The theme, size, style, font, reminders and the app lock's switch. Under another name they all reset, and the lock turns off. */

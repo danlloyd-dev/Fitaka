@@ -118,6 +118,13 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         store.edit { it[LOCK_ON] = on }
     }
 
+    /** Whether the owner turned the assistant on. Off until they do: it is optional, and its model is a big download. */
+    val assistantOn: Flow<Boolean> = prefs.map { it[ASSISTANT_ON] ?: false }.distinctUntilChanged()
+
+    suspend fun setAssistantOn(on: Boolean) {
+        store.edit { it[ASSISTANT_ON] = on }
+    }
+
     /**
      * True from the moment a restore broke off after the database was closed until the owner has been
      * told. The app has to restart in between, so this is the only thing that survives to say what happened.
@@ -191,6 +198,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         internal val RESTORE_FAILED = booleanPreferencesKey("restore_failed")
         internal val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         internal val LOCK_ON = booleanPreferencesKey("lock_on")
+        internal val ASSISTANT_ON = booleanPreferencesKey("assistant_on")
         internal val THEME = stringPreferencesKey("theme")
         internal val DARK_MODE = stringPreferencesKey("dark_mode")
         internal val UI_SIZE = stringPreferencesKey("ui_size")

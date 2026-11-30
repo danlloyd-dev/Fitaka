@@ -27,6 +27,11 @@ import com.pitakaview.app.lock.FakeUnlocker
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithText
+import com.pitakaview.app.assistant.AssistantText
+import com.pitakaview.app.assistant.FakeModelDownloads
+import com.pitakaview.app.ui.components.ASSISTANT_BUTTON_TAG
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -69,6 +74,13 @@ class MainActivityStartTest {
 
     private fun welcomeDone() = runBlocking { container.settings.onboardingDone.first() }
 
+    private val downloads = FakeModelDownloads()
+
+    @org.junit.Before
+    fun standIns() {
+        container.modelDownloads = downloads
+    }
+
     // ---------- the first-run welcome ----------
 
     @Test
@@ -76,7 +88,7 @@ class MainActivityStartTest {
         seeded()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitFor("It keeps track of your money in five places.")
-            assertTrue(shows("Step 1 of 3"))
+            assertTrue(shows("Step 1 of 4"))
             assertTrue("the five sections are introduced", shows("Everything you spend."))
             tap("Start")
 
@@ -94,6 +106,11 @@ class MainActivityStartTest {
             assertEquals("nothing is stored before the end", 1, wallets().size)
 
             tap("Next")
+            // The assistant is offered, and left off unless the owner picks it.
+            waitFor("A helper, if you like")
+            assertTrue(shows("Step 3 of 4"))
+            assertTrue(shows(AssistantText.COST))
+            tap("Next")
             waitFor("You are ready.")
             tap("Open my wallet")
 
@@ -105,15 +122,39 @@ class MainActivityStartTest {
             assertEquals(listOf("Cash", "GCash"), all.map { it.name })
             assertEquals(listOf(150_000L, 25_050L), all.map { it.openingBalanceCentavos })
             assertEquals(WalletProvider.GCASH, all[1].provider)
+            assertFalse("the assistant stays off when not picked", runBlocking { container.settings.assistantOn.first() })
+            assertEquals("and nothing is downloaded", 0, downloads.starts)
 
             // It is never shown again.
             scenario.recreate()
             waitFor("Your whole wallet")
-            assertFalse(shows("Step 1 of 3"))
+            assertFalse(shows("Step 1 of 4"))
         }
         ActivityScenario.launch(MainActivity::class.java).use {
             waitFor("Your whole wallet")
-            assertFalse(shows("Step 1 of 3"))
+            assertFalse(shows("Step 1 of 4"))
+        }
+    }
+
+    @Test
+    fun theAssistantIsTurnedOnInTheWelcomeOnlyWhenTheOwnerPicksIt() {
+        seeded()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor("Step 1 of 4")
+            tap("Start")
+            waitFor("How much money do you have right now?")
+            tap("Next")
+            waitFor("A helper, if you like")
+            rule.onNodeWithText(AssistantText.YES).performClick()
+            assertEquals("nothing happens before the end", 0, downloads.starts)
+            tap("Next")
+            waitFor("You are ready.")
+            assertTrue("the last step says how to reach it", shows("tap the piggy bank"))
+            tap("Open my wallet")
+            waitFor("Your whole wallet")
+            assertTrue(runBlocking { container.settings.assistantOn.first() })
+            assertEquals("its download is lined up", 1, downloads.starts)
+            rule.waitUntil(5_000) { rule.onAllNodesWithTag(ASSISTANT_BUTTON_TAG).fetchSemanticsNodes().size == 1 }
         }
     }
 
@@ -121,7 +162,7 @@ class MainActivityStartTest {
     fun skipLeavesAtOnceAndStoresNothingThatWasTyped() {
         seeded()
         ActivityScenario.launch(MainActivity::class.java).use {
-            waitFor("Step 1 of 3")
+            waitFor("Step 1 of 4")
             tap("Start")
             waitFor("How much money do you have right now?")
             rule.onAllNodes(hasSetTextAction())[0].performTextInput("999")
@@ -139,16 +180,18 @@ class MainActivityStartTest {
     fun aHalfTypedAmountIsPointedOutBeforeGoingOn() {
         seeded()
         ActivityScenario.launch(MainActivity::class.java).use {
-            waitFor("Step 1 of 3")
+            waitFor("Step 1 of 4")
             tap("Start")
             waitFor("How much money do you have right now?")
             // The money box lets "12." through while it is being typed; it is not an amount yet.
             rule.onAllNodes(hasSetTextAction())[0].performTextInput("12.")
             tap("Next")
             waitFor("Enter an amount, or leave it empty")
-            assertTrue("still on the money step", shows("Step 2 of 3"))
+            assertTrue("still on the money step", shows("Step 2 of 4"))
 
             rule.onAllNodes(hasSetTextAction())[0].performTextInput("5")
+            tap("Next")
+            waitFor("A helper, if you like")
             tap("Next")
             waitFor("You are ready.")
             tap("Open my wallet")
@@ -169,7 +212,7 @@ class MainActivityStartTest {
         }
         ActivityScenario.launch(MainActivity::class.java).use {
             waitFor("Your whole wallet")
-            assertFalse(shows("Step 1 of 3"))
+            assertFalse(shows("Step 1 of 4"))
             assertTrue(welcomeDone())
         }
     }

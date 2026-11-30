@@ -1,5 +1,7 @@
 package com.pitakaview.app.ui.onboarding
 
+import com.pitakaview.app.assistant.AssistantText
+import com.pitakaview.app.ui.components.FitakaSegmented
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -82,7 +84,11 @@ data class OnboardingPlan(val cashCentavos: Long, val wallets: List<Pair<WalletP
 
 /** The rules of the welcome, apart from the screens. Pure, so every rule is unit-tested. */
 object OnboardingLogic {
-    const val PAGES = 3
+    /** Welcome, your money now, the assistant (optional), all set. */
+    const val PAGES = 4
+
+    /** The step that offers the assistant. */
+    const val ASSISTANT_PAGE = 2
 
     /** The typed amount, ₱0.00 for an empty box, or null when it does not read as an amount. */
     fun amount(text: String): Long? = if (text.isBlank()) 0 else Peso.parse(text)
@@ -151,6 +157,8 @@ class OnboardingViewModel(
     private val db: FitakaDatabase,
     private val settings: SettingsRepository,
     private val now: () -> Instant = Instant::now,
+    /** Switches the assistant on and starts its download; run only if the owner said yes to it. */
+    private val turnOnAssistant: suspend () -> Unit = {},
 ) : ViewModel() {
     var page by mutableIntStateOf(0)
         private set
@@ -158,6 +166,14 @@ class OnboardingViewModel(
     val amounts: Map<WalletPreset, TextFieldState> = OnboardingWallets.associateWith { TextFieldState() }
     var picked by mutableStateOf(emptySet<WalletPreset>())
         private set
+
+    /** The assistant is optional: "Not now" until the owner picks yes. */
+    var wantsAssistant by mutableStateOf(false)
+        private set
+
+    fun pickAssistant(wanted: Boolean) {
+        wantsAssistant = wanted
+    }
 
     /** Shown only after trying to go on from the money step. */
     var problems by mutableStateOf(emptySet<WalletPreset>())
@@ -213,6 +229,7 @@ class OnboardingViewModel(
         }
         viewModelScope.launch {
             OnboardingLogic.apply(db, OnboardingLogic.plan(form), now())
+            if (wantsAssistant) turnOnAssistant()
             settings.setOnboardingDone()
             done = true
         }
@@ -230,7 +247,7 @@ class OnboardingViewModel(
 @Composable
 fun OnboardingRoute(onDone: () -> Unit) {
     val container = LocalAppContainer.current
-    val vm = viewModel { OnboardingViewModel(container.database, container.settings) }
+    val vm = viewModel { OnboardingViewModel(container.database, container.settings, turnOnAssistant = { container.assistant.turnOn() }) }
     LaunchedEffect(vm.done) { if (vm.done) onDone() }
     if (!vm.loaded) {
         Box(Modifier.fillMaxSize().background(FitakaTheme.colors.background))
@@ -239,6 +256,7 @@ fun OnboardingRoute(onDone: () -> Unit) {
     OnboardingContent(
         page = vm.page, cash = vm.cash, amounts = vm.amounts, picked = vm.picked, problems = vm.problems,
         onToggle = vm::toggle, onNext = vm::next, onBack = vm::back, onFinish = vm::finish, onSkip = vm::skip,
+        wantsAssistant = vm.wantsAssistant, onPickAssistant = vm::pickAssistant,
     )
 }
 
@@ -249,6 +267,9 @@ private val SectionLines = mapOf(
     Section.GASTOS to "Everything you spend.",
     Section.UTANG to "Money you owe, and money owed to you.",
 )
+
+/** The last step's extra tip when the owner turned the assistant on. */
+private const val ASSISTANT_TIP = "The assistant downloads on Wi-Fi. Then tap the piggy bank at the top of a page to ask it anything about your money."
 
 private val Tips = listOf(
     "Tap Add transaction on Home whenever you spend or receive money.",
@@ -269,6 +290,8 @@ fun OnboardingContent(
     onBack: () -> Unit,
     onFinish: () -> Unit,
     onSkip: () -> Unit,
+    wantsAssistant: Boolean = false,
+    onPickAssistant: (Boolean) -> Unit = {},
 ) {
     val c = FitakaTheme.colors
     val type = MaterialTheme.typography
@@ -278,6 +301,7 @@ fun OnboardingContent(
         title = when (page) {
             0 -> "Welcome"
             1 -> "Your money now"
+            OnboardingLogic.ASSISTANT_PAGE -> "A helper, if you like"
             else -> "All set"
         },
         subtitle = "Step ${page + 1} of ${OnboardingLogic.PAGES}",
@@ -297,7 +321,7 @@ fun OnboardingContent(
             FitakaButton(
                 text = when (page) {
                     0 -> "Start"
-                    1 -> "Next"
+                    1, OnboardingLogic.ASSISTANT_PAGE -> "Next"
                     else -> "Open my wallet"
                 },
                 onClick = if (last) onFinish else onNext,
@@ -340,7 +364,7 @@ fun OnboardingContent(
                     }
                 }
                 item(key = "private") {
-                    Text("Your entries stay on this phone.", style = type.bodyMedium, color = c.inkMuted, modifier = Modifier.padding(horizontal = 4.dp))
+                    Text("Your entries stay on this phone, and Android's own backup keeps an encrypted copy in your Google account.", style = type.bodyMedium, color = c.inkMuted, modifier = Modifier.padding(horizontal = 4.dp))
                 }
             }
             1 -> {
@@ -384,6 +408,30 @@ fun OnboardingContent(
                     )
                 }
             }
+            OnboardingLogic.ASSISTANT_PAGE -> {
+                item(key = "assistant") {
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Alkansya(mood = AlkansyaMood.HELLO, width = 140.dp)
+                        Spacer(Modifier.height(12.dp))
+                        Text(AssistantText.OFFER, style = type.bodyLarge, color = c.ink, textAlign = TextAlign.Center)
+                    }
+                }
+                item(key = "assistant-cost") {
+                    FitakaCard(Modifier.fillMaxWidth()) {
+                        Text(AssistantText.COST, style = type.bodyMedium, color = c.ink)
+                        Spacer(Modifier.height(4.dp))
+                        Text(AssistantText.OPTIONAL, style = type.bodyMedium, color = c.inkMuted)
+                    }
+                }
+                item(key = "assistant-pick") {
+                    FitakaSegmented(
+                        options = listOf(AssistantText.NOT_NOW, AssistantText.YES),
+                        selectedIndex = if (wantsAssistant) 1 else 0,
+                        onSelect = { onPickAssistant(it == 1) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
             else -> {
                 item(key = "ready") {
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -394,7 +442,7 @@ fun OnboardingContent(
                 }
                 item(key = "tips") {
                     FitakaCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
-                        Tips.forEachIndexed { i, tip ->
+                        (if (wantsAssistant) Tips + ASSISTANT_TIP else Tips).forEachIndexed { i, tip ->
                             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                                 Text("${i + 1}.", style = type.titleSmall, color = c.ink, modifier = Modifier.width(24.dp))
                                 Text(tip, style = type.bodyMedium, color = c.ink)

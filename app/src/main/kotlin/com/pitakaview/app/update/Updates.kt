@@ -53,7 +53,7 @@ class UpdateProblem(override val message: String) : Exception(message)
 /** Everything the update parts say, in one place so tests can hold them. */
 object UpdateText {
     const val CHECKS_TITLE = "Check for updates"
-    const val CHECKS_SUBTITLE = "Once a day, $APP_NAME asks GitHub whether a new version is out. Your entries never leave this phone."
+    const val CHECKS_SUBTITLE = "Once a day, $APP_NAME asks GitHub whether a new version is out. None of your entries are sent to GitHub."
     const val CHECK_NOW = "Check now"
     const val LATER = "Later"
     const val UPDATE = "Update"

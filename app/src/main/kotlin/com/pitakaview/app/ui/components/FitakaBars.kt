@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,7 +56,10 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.pitakaview.app.R
+import com.pitakaview.app.assistant.AssistantText
 import com.pitakaview.app.ui.icons.FitakaIcons
+import com.pitakaview.app.ui.mascot.Alkansya
+import com.pitakaview.app.ui.mascot.AlkansyaMood
 import com.pitakaview.app.ui.icons.sizeFor
 import com.pitakaview.app.ui.motion.FitakaMotion
 import com.pitakaview.app.ui.motion.FitakaSpring
@@ -160,6 +164,12 @@ fun FitakaLogo(modifier: Modifier = Modifier, size: Dp = 44.dp) {
  */
 @Composable
 fun MainPageActions(onSearch: () -> Unit, onOpenSettings: () -> Unit) {
+    // The assistant, first: only while the owner has it switched on (it is optional).
+    LocalOpenAssistant.current?.let { open ->
+        FitakaRoundButton(AssistantText.OPEN, open, Modifier.testTag(ASSISTANT_BUTTON_TAG)) {
+            Alkansya(mood = AlkansyaMood.HELLO, width = 30.dp)
+        }
+    }
     FitakaIconButton(FitakaIcons.Search, "Search", onSearch)
     // A newer version is waiting: a small red dot on the button's top right corner, and words to say so.
     val updateWaiting = LocalUpdateWaiting.current
@@ -168,6 +178,11 @@ fun MainPageActions(onSearch: () -> Unit, onOpenSettings: () -> Unit) {
         if (updateWaiting) UpdateDot(Modifier.align(Alignment.TopEnd))
     }
 }
+
+/** Opens the assistant from a main page's header; null while the assistant is switched off (no button then). */
+val LocalOpenAssistant = compositionLocalOf<(() -> Unit)?> { null }
+
+const val ASSISTANT_BUTTON_TAG = "assistant-button"
 
 /** What a screen reader says for the Settings button while a new version is waiting. */
 const val SETTINGS_WITH_UPDATE = "Settings, a new version is out"

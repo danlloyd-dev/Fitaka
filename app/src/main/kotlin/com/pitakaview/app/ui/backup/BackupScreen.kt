@@ -63,6 +63,20 @@ import java.time.ZoneId
 private const val TAG = "FitakaBackup"
 
 /**
+ * Android's own Google backup (the owner's choice, 2026-11-30). Fitaka cannot see whether it is on or when it
+ * last ran (only the system can), so the screen says what it does and where it is switched on.
+ */
+object OnlineBackupText {
+    const val TITLE = "Online backup (free)"
+    const val BODY = "Android backs up $APP_NAME to your Google account about once a day, on Wi-Fi: your entries and " +
+        "settings, encrypted with your phone's screen lock so only your phone can read them. It does not use your Drive space. " +
+        "When you reinstall $APP_NAME or set up a new phone with the same Google account, they come back by themselves."
+    const val HOW = "It needs Backup by Google turned on in the phone's Settings (under Google, then Backup), and a screen lock."
+    const val LIMIT = "Only the latest copy is kept online. For a copy you can bring back at any time, also save a backup file below."
+    const val FILE_TITLE = "Backup file"
+}
+
+/**
  * The names offered when saving. The owner chose `fitaka-backup-<date>` on 2026-11-27. The ending stays
  * `.pitaka`, as on every backup made while the app was called PitakaView: a restore never looks at a
  * file's name or ending, only at what is inside it, so old and new backups are picked the same way.
@@ -323,9 +337,20 @@ fun BackupContent(
         subtitle = "Keep a copy of your data",
         onBack = onBack,
     ) {
+        item(key = "online-title") { SectionHeader(OnlineBackupText.TITLE) }
+        item(key = "online") {
+            FitakaCard(Modifier.fillMaxWidth()) {
+                Text(OnlineBackupText.BODY, style = type.bodyMedium, color = c.ink)
+                Spacer(Modifier.height(8.dp))
+                Text(OnlineBackupText.HOW, style = type.bodyMedium, color = c.inkMuted)
+                Spacer(Modifier.height(8.dp))
+                Text(OnlineBackupText.LIMIT, style = type.bodyMedium, color = c.inkMuted)
+            }
+        }
+        item(key = "file-title") { SectionHeader(OnlineBackupText.FILE_TITLE) }
         item(key = "why") {
             FitakaCard(Modifier.fillMaxWidth()) {
-                Text("Your data lives only on this phone", style = type.titleSmall, color = c.ink)
+                Text("A copy you keep yourself", style = type.titleSmall, color = c.ink)
                 Text(
                     "A backup is one file. Keep it somewhere safe, like Google Drive or an email to yourself. " +
                         "If you lose or change your phone, you can bring everything back from it.",

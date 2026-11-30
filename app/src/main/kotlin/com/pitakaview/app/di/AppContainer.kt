@@ -1,9 +1,21 @@
 package com.pitakaview.app.di
 
+import com.pitakaview.app.receipts.Receipts
+import com.pitakaview.app.receipts.ReceiptFiles
+import com.pitakaview.app.assistant.ScreenshotReader
 import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.sqlite.driver.AndroidSQLiteDriver
+import com.pitakaview.app.assistant.Assistant
+import com.pitakaview.app.assistant.Brain
+import com.pitakaview.app.assistant.FinanceTools
+import com.pitakaview.app.assistant.HuggingFaceModelSource
+import com.pitakaview.app.assistant.LiteRtBrain
+import com.pitakaview.app.assistant.ModelDownloads
+import com.pitakaview.app.assistant.ModelFiles
+import com.pitakaview.app.assistant.ModelSource
+import com.pitakaview.app.assistant.WorkManagerModelDownloads
 import com.pitakaview.app.data.backup.BackupManager
 import com.pitakaview.app.data.db.FitakaDatabase
 import com.pitakaview.app.data.db.createFitakaDatabase
@@ -33,6 +45,7 @@ import com.pitakaview.app.update.Updates
 import com.pitakaview.app.update.WorkManagerUpdateSchedule
 import java.io.File
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 
 /** Holds app-wide singletons. Each is created lazily on first use, so app start does no extra work. */
@@ -77,6 +90,35 @@ class AppContainer(context: Context) {
             notifier = { updateNotifier }, schedule = { updateSchedule },
             folder = File(appContext.cacheDir, "updates"), now = { updateClock() },
         )
+    }
+
+    /**
+     * The assistant (optional, off until the owner turns it on) and what it leans on. Properties, so a test
+     * can stand in for the model, the download and Hugging Face; [assistant] reads them each time.
+     */
+    val assistantFiles: ModelFiles by lazy { ModelFiles(File(appContext.filesDir, "assistant")) }
+    var modelSource: ModelSource = HuggingFaceModelSource()
+    var modelDownloads: ModelDownloads = WorkManagerModelDownloads(appContext)
+    // Made on first use, not with the container: LiteRT-LM's classes are built for Java 25, and the JVM tests
+    // (Java 21) must never load them. TestFitakaApp puts in a stand-in before anything asks.
+    private var brain: Brain? = null
+    var assistantBrain: Brain
+        get() = brain ?: LiteRtBrain(assistantFiles, appContext.cacheDir).also { brain = it }
+        set(value) {
+            brain = value
+        }
+    var assistantToday: () -> LocalDate = { dayClock.today.value }
+    val assistant: Assistant by lazy {
+        Assistant(
+            settings, assistantFiles, downloads = { modelDownloads }, brain = { assistantBrain },
+            tools = FinanceTools(database, today = { assistantToday() }), today = { assistantToday() },
+            screenshots = { ScreenshotReader({ assistantBrain }, database, today = { assistantToday() }) },
+        )
+    }
+
+    /** Pictures kept with entries and loans (app storage, in no backup: the owner's choice). */
+    val receipts: Receipts by lazy {
+        Receipts(database, ReceiptFiles(File(appContext.filesDir, "receipts"), File(appContext.cacheDir, "receipts-new")))
     }
 
     /** Reads the words of a PDF statement (a property so tests can stand in for Android's reader). */

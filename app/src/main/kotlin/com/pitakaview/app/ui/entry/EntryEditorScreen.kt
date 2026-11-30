@@ -1,5 +1,15 @@
 package com.pitakaview.app.ui.entry
 
+import com.pitakaview.app.ui.receipts.screenshotItem
+import com.pitakaview.app.ui.receipts.picturesItem
+import com.pitakaview.app.ui.receipts.FormPicturesUi
+import com.pitakaview.app.ui.receipts.FormPicturesActions
+import com.pitakaview.app.ui.receipts.FormPictures
+import com.pitakaview.app.receipts.Receipts
+import com.pitakaview.app.receipts.ReceiptOwner
+import com.pitakaview.app.assistant.ScreenshotReader
+import com.pitakaview.app.assistant.Offer
+import com.pitakaview.app.assistant.EntryDraft
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -88,18 +98,21 @@ fun EntryEditorRoute(
     baonId: Long?,
     onDone: () -> Unit,
     onOpenWallets: () -> Unit,
+    draft: EntryDraft? = null,
 ) {
     val container = LocalAppContainer.current
     val today by container.dayClock.today.collectAsStateWithLifecycle()
     val vm = viewModel {
         EntryEditorViewModel(
-            container.database, container.ledger, container.settings, container.dayClock.today.value, transactionId, startKind, payScheduleId, baonId,
+            container.database, container.ledger, container.settings, container.dayClock.today.value, transactionId, startKind, payScheduleId, baonId, draft,
+            receiptStore = container.receipts, screenshots = { container.assistant.screenshotReader() },
         )
     }
     val wallets by vm.wallets.collectAsStateWithLifecycle()
     val expense by vm.expenseCategories.collectAsStateWithLifecycle()
     val income by vm.incomeCategories.collectAsStateWithLifecycle()
     val baons by vm.baons.collectAsStateWithLifecycle()
+    val canRead by container.assistant.ready.collectAsStateWithLifecycle(initialValue = false)
     LaunchedEffect(vm.done) { if (vm.done) onDone() }
 
     if (!vm.loaded) {
@@ -127,6 +140,8 @@ fun EntryEditorRoute(
         onFromWallet = vm::selectFromWallet, onToWallet = vm::selectToWallet, onDate = vm::selectDate, onBaon = vm::selectBaon,
         onSave = vm::save, onDelete = vm::delete, onBack = onDone, onOpenWallets = onOpenWallets,
         onOwnMove = vm::selectOwnMove,
+        pictures = vm.pictures.ui(canRead),
+        pictureActions = FormPicturesActions(onPicture = { vm.pictures.draft.add(it) }, onRemove = vm.pictures.draft::remove, onScreenshot = { vm.fillFromScreenshot(it) }),
     )
 }
 
@@ -147,6 +162,8 @@ fun EntryEditorContent(
     onOpenWallets: () -> Unit,
     onBaon: (Long?) -> Unit = {},
     onOwnMove: (Boolean) -> Unit = {},
+    pictures: FormPicturesUi = FormPicturesUi(),
+    pictureActions: FormPicturesActions = FormPicturesActions.None,
 ) {
     val c = FitakaTheme.colors
     val type = MaterialTheme.typography
@@ -186,6 +203,7 @@ fun EntryEditorContent(
             }
         },
     ) {
+        screenshotItem(pictures, pictureActions)
         if (!ui.kindLocked) {
             item(key = "kind") {
                 FitakaSegmented(EntryKind.entries.map { it.label }, ui.kind.ordinal, onSelect = { onKind(EntryKind.entries[it]) })
@@ -285,6 +303,7 @@ fun EntryEditorContent(
 
         item(key = "date") { DateChoice(ui.date, ui.today, onDate) }
 
+        picturesItem(pictures, pictureActions)
         item(key = "note") {
             FitakaTextField(state = note, label = "Note", placeholder = "Optional")
         }

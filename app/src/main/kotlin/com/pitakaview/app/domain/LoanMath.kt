@@ -34,9 +34,15 @@ object LoanMath {
         val first = loan.dueDate
         if (installment != null && installment > 0 && first != null) {
             val paid = paidCentavos.coerceAtLeast(0)
+            // Lenders round each payment to the centavo and the LAST one takes the difference, bigger or smaller
+            // (₱4,513.33 eleven times then ₱4,513.37; ₱618.18 five times then ₱618.16; seen on the owner's loan
+            // apps, 2026-11-30). Until then the last payment asked for one ordinary payment and a few centavos
+            // were left over as a payment of their own, a month later.
+            val last = installmentCount(loan.totalPayableCentavos, installment) - 1
+            val index = minOf(paid / installment, last)
             return LoanDue(
-                date = installmentDate(loan, first, paid / installment),
-                amountCentavos = min(installment - paid % installment, left),
+                date = installmentDate(loan, first, index),
+                amountCentavos = if (index == last) left else min(installment - paid % installment, left),
                 isInstallment = true,
             )
         }
@@ -69,6 +75,10 @@ object LoanMath {
     }
 
     private fun YearMonth.on(day: Int): LocalDate = atDay(min(day, lengthOfMonth()))
+
+    /** How many payments [totalCentavos] is at [installmentCentavos] each, the last taking the rounding: the nearest whole number, at least 1. */
+    fun installmentCount(totalCentavos: Long, installmentCentavos: Long): Long =
+        ((totalCentavos + installmentCentavos / 2) / installmentCentavos).coerceAtLeast(1)
 
     /** How far along the loan is, 0 to 1. */
     fun paidFraction(loan: LoanEntity, paidCentavos: Long): Float =

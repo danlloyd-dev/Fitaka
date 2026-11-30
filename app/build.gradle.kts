@@ -28,8 +28,17 @@ android {
         applicationId = "com.pitakaview.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.2.0"
+        versionCode = 5
+        versionName = "1.3.0"
+        // The assistant's model runner ships native code for two chip families. Phones are arm64; the
+        // x86_64 copy (11.7 MB) is only for emulators, which this app is not tested on.
+        ndk { abiFilters += "arm64-v8a" }
+    }
+
+    packaging {
+        // The native libraries go into the APK compressed: an update from GitHub is then about 9 MB
+        // smaller to download (measured on the .aar files). The cost is unpacking them once at install.
+        jniLibs { useLegacyPackaging = true }
     }
 
     signingConfigs {
@@ -97,6 +106,9 @@ dependencies {
     implementation(libs.vico.compose.m3)
     // The daily reminder check, kept by the system across restarts.
     implementation(libs.androidx.work.runtime)
+    // The assistant: runs Gemma 4 E4B on the phone (optional; its model is downloaded only when turned on).
+    implementation(libs.litertlm.android)
+    implementation(libs.gson)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
