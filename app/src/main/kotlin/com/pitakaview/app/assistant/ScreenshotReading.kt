@@ -120,8 +120,15 @@ class OfferResults {
     }
 }
 
-/** What a screenshot turned out to be. [notes] are said under it: what to check, or what did not add up. */
-data class ScreenshotResult(val words: String, val offers: List<Offer>, val notes: List<String> = emptyList())
+/** One value read off a screenshot, as the chat lists it: "Amount due", "₱3,215.50"; [unsure] when it was hard to read. */
+@Serializable
+data class ReadValue(val label: String, val value: String, val unsure: Boolean = false)
+
+/**
+ * What a screenshot turned out to be. [notes] are said under it: what to check, or what did not add up. [read]: every
+ * value read off the screen, before Fitaka worked anything out (owner, 2026-12-01: "List what it read").
+ */
+data class ScreenshotResult(val words: String, val offers: List<Offer>, val notes: List<String> = emptyList(), val read: List<ReadValue> = emptyList())
 
 /**
  * What the model is asked to copy from a screenshot, and how Fitaka turns that into entries. The model only
@@ -146,13 +153,16 @@ object ScreenshotPlans {
         append("wallets or banks); loan_payment for a payment made toward a loan; loan for a loan's details or repayment schedule; ")
         append("bill for the monthly bill of a pay-later or credit account (SPayLater, GGives, Atome, a credit card) that adds up several purchases ")
         append("into one amount due this month; not_money otherwise. ")
-        append("For a bill: amount_due is the whole amount due this month (not a minimum payment), due_date when it is due, ")
+        append("For a bill: amount_due is the whole amount due this month, due_date when it is due, minimum_due a minimum payment ")
+        append("if one is shown, outstanding_balance the whole balance still owed if shown (never put either of those in amount_due), ")
         append("lender the pay-later service (SPayLater for Shopee's). ")
         append("category: of the owner's categories, the one that fits a spending or an income best. ")
         append("app: the e-wallet or bank app the screen is from (GCash for GLoan and GGives, MariBank for MariLoan, Maya, SeaBank, or a bank's name). ")
         append("from_account and to_account: the wallet, bank or account the money left, and the one it arrived at, as shown. ")
         append("what: what it was for; who: the store, person or lender; reference: the reference or transaction number; fee: a fee shown apart from the amount. ")
-        append("Dates as YYYY-MM-DD. For a loan schedule, copy every payment row you can see, with its date, amount and whether it is paid.")
+        append("Copy each date exactly as the screen shows it (for example Dec 15, 2026 or 15/12/2026), with no year if it shows none. ")
+        append("For a loan schedule, copy every payment row you can see, with its date, amount and whether it is paid. ")
+        append("unsure: the names of the fields whose value you could not read clearly (small, blurred, cut off) or had to guess.")
     }
 
     private fun num() = JsonObject().apply { addProperty("type", "number") }
@@ -172,7 +182,8 @@ object ScreenshotPlans {
             "properties",
             JsonObject().apply {
                 add("kind", str().apply { add("enum", JsonArray().apply { listOf("spending", "income", "transfer", "loan_payment", "loan", "bill", "not_money").forEach(::add) }) })
-                add("amount_due", num()); add("due_date", str())
+                add("amount_due", num()); add("due_date", str()); add("minimum_due", num()); add("outstanding_balance", num())
+                add("unsure", JsonObject().apply { addProperty("type", "array"); add("items", str()) })
                 add("amount", num()); add("date", str()); add("what", str()); add("who", str()); add("app", str())
                 add("category", if (categories.isEmpty()) str() else str().apply { add("enum", JsonArray().apply { categories.forEach(::add) }) })
                 add("from_account", str()); add("to_account", str()); add("reference", str()); add("fee", num())
@@ -214,12 +225,68 @@ object ScreenshotPlans {
         receiptFile: String? = null,
     ): ScreenshotResult {
         val o = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull() ?: return ScreenshotResult(CANNOT_READ, emptyList())
-        return when (o.text("kind")) {
+        val result = when (o.text("kind")) {
             "spending", "income", "transfer" -> entry(o, today, wallets, expense, income, receiptFile)
             "loan_payment" -> payment(o, today, openLoans, receiptFile, wallets)
             "loan" -> loan(o, today, receiptFile, wallets)
             "bill" -> bill(o, today, openLoans, receiptFile)
-            else -> ScreenshotResult(NOT_MONEY, emptyList())
+            else -> return ScreenshotResult(NOT_MONEY, emptyList())
+        }
+        val read = readValues(o, today)
+        // What was hard to read is named where it shows on a form too (the note under "Fill in from a screenshot").
+        val unsure = read.filter { it.unsure }.map { it.label.lowercase(Locale.ROOT) }
+        val check = if (unsure.isEmpty()) emptyList() else listOf("Check the ${unsure.joinToString(", ")}: hard to read on the screen.")
+        return result.copy(notes = check + result.notes, read = read)
+    }
+
+    /** The names of the fields the model said it was unsure of, and of dates that could have been another day. */
+    fun unsureFields(o: JsonObject, today: LocalDate): Set<String> {
+        val said = (o.get("unsure")?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray())
+            .mapNotNull { e -> e.takeIf { it.isJsonPrimitive }?.asString?.trim() }.toSet()
+        val dates = listOf("date", "due_date", "next_due_date", "start_date").filter { o.dateUnsure(it, today) }
+        return said + dates
+    }
+
+    private val shownDay = java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.ENGLISH)
+
+    /**
+     * Every value read off the screen, in the order a person checks them, labelled as the screen means them. Only what
+     * the screen showed; what Fitaka worked out is on the card instead.
+     */
+    fun readValues(o: JsonObject, today: LocalDate): List<ReadValue> {
+        val unsure = unsureFields(o, today)
+        fun money(key: String, label: String) = o.centavos(key)?.let { ReadValue(label, Peso.format(it), key in unsure) }
+        fun day(key: String, label: String) = o.date(key, today)?.let { ReadValue(label, shownDay.format(it), key in unsure) }
+        fun words(key: String, label: String) = o.text(key)?.let { ReadValue(label, it.take(40), key in unsure) }
+        fun count(key: String, label: String) = o.int(key)?.let { ReadValue(label, it.toString(), key in unsure) }
+        return when (o.text("kind")) {
+            "spending", "income", "transfer" -> listOfNotNull(
+                money("amount", "Amount"), day("date", "Date"), words("who", "Store or person"), words("what", "For"),
+                words("from_account", "From"), words("to_account", "To"), words("reference", "Reference"), money("fee", "Fee"),
+                words("category", "Category"),
+            )
+            "loan_payment" -> listOfNotNull(
+                money("amount", "Amount"), day("date", "Date"), words("lender", "Lender"), words("from_account", "Paid from"),
+                words("reference", "Reference"),
+            )
+            "loan" -> {
+                val rows = o.rows(today)
+                listOfNotNull(
+                    words("lender", "Lender") ?: words("app", "App"), money("borrowed", "Borrowed"), money("total_to_pay", "Total to pay"),
+                    money("interest_and_fees", "Interest and fees"), money("installment", "Each payment"), count("installments", "Payments"),
+                    count("installments_paid", "Payments made"), money("amount_paid", "Paid so far"), money("remaining", "Left to pay"),
+                    day("next_due_date", "Next due"), day("start_date", "Started"),
+                    rows.takeIf { it.isNotEmpty() }?.let { r ->
+                        val paid = r.count { it.paid == true }
+                        ReadValue("Schedule", "${r.size} payments listed" + if (paid > 0) ", $paid paid" else "", "schedule" in unsure)
+                    },
+                )
+            }
+            "bill" -> listOfNotNull(
+                words("lender", "Service") ?: words("app", "App"), money("amount_due", "Amount due"), day("due_date", "Due date"),
+                money("minimum_due", "Minimum due"), money("outstanding_balance", "Whole balance"),
+            )
+            else -> emptyList()
         }
     }
 
@@ -231,8 +298,16 @@ object ScreenshotPlans {
      * with the same amount it is already there; with another, the bill already there is opened to be changed.
      */
     fun bill(o: JsonObject, today: LocalDate, openLoans: List<LoanWithPaid>, receiptFile: String?): ScreenshotResult {
-        val amount = o.centavos("amount_due") ?: o.centavos("amount") ?: return ScreenshotResult(NO_AMOUNT, emptyList())
-        val due = o.date("due_date") ?: o.date("next_due_date")
+        // This month's whole amount due. A minimum payment or the whole balance is never taken for it: a wrong bill is worse
+        // than one the owner types. "amount" only when it is not the minimum shown beside it.
+        val minimum = o.centavos("minimum_due")
+        val amount = o.centavos("amount_due") ?: o.centavos("amount")?.takeIf { it != minimum }
+            ?: return ScreenshotResult(
+                o.centavos("outstanding_balance")?.let { "I could only find the whole balance (${Peso.format(it)}), not this month's bill. Try a screenshot of the bill itself." }
+                    ?: NO_AMOUNT,
+                emptyList(),
+            )
+        val due = o.date("due_date", today) ?: o.date("next_due_date", today)
         val service = (o.text("lender") ?: o.text("app") ?: o.text("who") ?: "Pay later").take(30)
         val name = billName(service, due)
         val same = due?.let { openLoans.firstOrNull { it.loan.direction == LoanDirection.I_OWE && it.loan.counterparty.equals(name, ignoreCase = true) } }
@@ -265,6 +340,78 @@ object ScreenshotPlans {
     /** "SPayLater bill due Dec 5": each month's bill has a name of its own, so the same bill is known again. */
     fun billName(service: String, due: LocalDate?): String = if (due == null) "$service bill" else "$service bill due ${billDay.format(due)}"
 
+    // --- A second look (owner, 2026-12-01: "wrong or missing values" on loan and pay-later screens) ---
+
+    /** What each value asked for again is, in the model's words. */
+    private val lookFor = linkedMapOf(
+        "total_to_pay" to "the total to pay back, with interest and fees",
+        "installment" to "the amount of each payment",
+        "installments" to "how many payments there are in all",
+        "remaining" to "what is left to pay",
+        "next_due_date" to "the date of the next payment due",
+        "amount_due" to "this month's whole amount due (not a minimum payment, not the whole balance)",
+        "due_date" to "the date this bill is due",
+    )
+
+    /**
+     * The key values a loan or a bill screen came back without, which Fitaka cannot work out from the rest: a loan's
+     * total (and the payments that make it) and any date; a bill's amount due and due date. Empty when nothing key is
+     * missing, or for any other kind of screen. Asked for once more (ScreenshotReader) before anything is offered.
+     */
+    fun missing(json: String, today: LocalDate): List<String> {
+        val o = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull() ?: return emptyList()
+        return when (o.text("kind")) {
+            "loan" -> {
+                val draft = (loan(o, today, null).offers.single() as Offer.Loan).draft
+                buildList {
+                    if (draft.totalCentavos == null) addAll(listOf("total_to_pay", "installment", "installments", "remaining"))
+                    if (draft.firstDueEpochDay == null && o.date("start_date", today) == null) add("next_due_date")
+                }
+            }
+            "bill" -> buildList {
+                if (o.centavos("amount_due") == null) add("amount_due")
+                if (o.date("due_date", today) == null && o.date("next_due_date", today) == null) add("due_date")
+            }
+            else -> emptyList()
+        }
+    }
+
+    /** The prompt for a second look at the same screen, for [fields] only. */
+    fun lookAgainPrompt(fields: List<String>, parts: Int = 1): String = buildString {
+        if (parts > 1) append("The screenshot comes in $parts parts, from top to bottom, that overlap a little: read them as one screen. ")
+        append("Look at this screen again, everywhere on it, for only these values: ")
+        append(fields.joinToString("; ") { "$it: ${lookFor[it] ?: it}" })
+        append(". Copy amounts and dates exactly as shown. Leave out any that is not on the screen; do not work one out. ")
+        append("unsure: the names of the fields whose value you could not read clearly.")
+    }
+
+    /** The JSON a second look is held to: only [fields], and unsure. */
+    fun lookAgainSchema(fields: List<String>): String = JsonObject().apply {
+        addProperty("type", "object")
+        add(
+            "properties",
+            JsonObject().apply {
+                for (f in fields) add(f, if (f.endsWith("date")) str() else if (f == "installments") int() else num())
+                add("unsure", JsonObject().apply { addProperty("type", "array"); add("items", str()) })
+            },
+        )
+    }.toString()
+
+    /** [first] with what [again] found filled into the values [first] left out (never over a value already read). */
+    fun merge(first: String, again: String): String {
+        val o = runCatching { JsonParser.parseString(first).asJsonObject }.getOrNull() ?: return first
+        val more = runCatching { JsonParser.parseString(again).asJsonObject }.getOrNull() ?: return first
+        for ((key, value) in more.entrySet()) {
+            if (key == "unsure" || key == "kind") continue
+            if (value.isJsonPrimitive && o.text(key) == null) o.add(key, value)
+        }
+        val unsure = JsonArray()
+        (o.get("unsure")?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()).forEach(unsure::add)
+        (more.get("unsure")?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()).forEach(unsure::add)
+        if (unsure.size() > 0) o.add("unsure", unsure)
+        return o.toString()
+    }
+
     private fun entry(o: JsonObject, today: LocalDate, wallets: List<WalletEntity>, expense: List<CategoryEntity>, income: List<CategoryEntity>, receiptFile: String?): ScreenshotResult {
         val kind = when (o.text("kind")) {
             "income" -> EntryKind.INCOME
@@ -287,7 +434,7 @@ object ScreenshotPlans {
             EntryKind.TRANSFER -> o.text("to_account")?.let { WalletNames.best(it, wallets) }?.takeIf { it.id != from?.id }
             else -> null
         }
-        val date = o.date("date")?.takeIf { it <= today } ?: today
+        val date = o.date("date", today)?.takeIf { it <= today } ?: today
         val draft = EntryDraft(
             kind = kind, amountCentavos = amount, categoryId = category?.id,
             fromWalletId = from?.id, toWalletId = to?.id,
@@ -300,7 +447,7 @@ object ScreenshotPlans {
 
     private fun payment(o: JsonObject, today: LocalDate, openLoans: List<LoanWithPaid>, receiptFile: String?, wallets: List<WalletEntity>): ScreenshotResult {
         val amount = o.centavos("amount") ?: return ScreenshotResult(NO_AMOUNT, emptyList())
-        val date = o.date("date")?.takeIf { it <= today } ?: today
+        val date = o.date("date", today)?.takeIf { it <= today } ?: today
         val names = listOfNotNull(o.text("lender"), o.text("who"), o.text("what"), o.text("to_account"), o.text("app"))
         val iOwe = openLoans.filter { it.loan.direction == LoanDirection.I_OWE }
         // The loan whose name the screen mentions; else, with one loan only, that one; else the owner picks.
@@ -320,7 +467,7 @@ object ScreenshotPlans {
      * the schedule's rows (dates and amounts as listed), then the screen's own totals and counts.
      */
     fun loan(o: JsonObject, today: LocalDate, receiptFile: String?, wallets: List<WalletEntity> = emptyList()): ScreenshotResult {
-        val rows = o.rows()
+        val rows = o.rows(today)
         val notes = mutableListOf<String>()
         val count = o.int("installments")
         val listedAll = count != null && rows.size == count || count == null && rows.any { it.paid == true }
@@ -345,7 +492,7 @@ object ScreenshotPlans {
         val twice = gaps.isNotEmpty() && gaps.sorted()[gaps.size / 2] in 10..20
         val plan = when {
             installment != null && (payments ?: 0) > 1 -> if (twice) LoanPlan.TWICE_A_MONTH else LoanPlan.MONTHLY
-            o.date("next_due_date") != null || sorted.isNotEmpty() -> LoanPlan.ONE_DATE
+            o.date("next_due_date", today) != null || sorted.isNotEmpty() -> LoanPlan.ONE_DATE
             else -> LoanPlan.NO_DATE
         }
         // The days of the month: the usual day in each half of the month (a lender moves a payment off a weekend).
@@ -354,8 +501,8 @@ object ScreenshotPlans {
         val secondDay = if (twice) usual(sorted.map { it.date.dayOfMonth }.filter { it > 15 }) else null
 
         // The first payment's date: the first row when the schedule starts at the first payment, else worked back from the next one due.
-        val next = o.date("next_due_date") ?: sorted.firstOrNull { it.paid != true }?.date
-        val startShown = o.date("start_date")
+        val next = o.date("next_due_date", today) ?: sorted.firstOrNull { it.paid != true }?.date
+        val startShown = o.date("start_date", today)
         val first = when {
             listedAll && sorted.isNotEmpty() -> sorted.first().date
             // Paid rows that begin within a month and a half of the loan's start: the list starts at the first payment.
@@ -445,11 +592,21 @@ object ScreenshotPlans {
         return c?.takeIf { it in 1..MAX_CENTAVOS }
     }
 
-    private fun JsonObject.date(key: String): LocalDate? = text(key)?.let { runCatching { LocalDate.parse(it.take(10)) }.getOrNull() }
+    /** A date as the screen shows it, read by ShownDates; a date with no year is the one nearest to [near]. */
+    private fun JsonObject.date(key: String, near: LocalDate): LocalDate? = text(key)?.let { ShownDates.parse(it, near)?.date }
 
-    private fun JsonObject.rows(): List<Row> = (get("schedule")?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()).mapNotNull { e ->
+    /** Whether [key]'s date could have been another day (day and month both 12 or less). */
+    private fun JsonObject.dateUnsure(key: String, near: LocalDate): Boolean = text(key)?.let { ShownDates.parse(it, near)?.unsure } == true
+
+    /** The schedule's rows; a row's date with no year is the one nearest to the row before (the first: today). */
+    private fun JsonObject.rows(today: LocalDate): List<Row> {
+        var near = today
+        return rowsOf(this) { r -> r.date("date", near)?.also { near = it } }
+    }
+
+    private fun rowsOf(o: JsonObject, dateOf: (JsonObject) -> LocalDate?): List<Row> = (o.get("schedule")?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()).mapNotNull { e ->
         val r = e.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
-        val date = r.date("date") ?: return@mapNotNull null
+        val date = dateOf(r) ?: return@mapNotNull null
         val amount = r.field("amount")?.let { centavos(it) } ?: return@mapNotNull null
         Row(date, amount, r.get("paid")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean)
     }.groupBy { it.date to it.amountCentavos }.map { (_, same) -> same.firstOrNull { it.paid != null } ?: same.first() }

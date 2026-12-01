@@ -14,6 +14,7 @@ import com.pitakaview.app.ui.receipts.ReceiptsDraft
 import com.pitakaview.app.receipts.Receipts
 import com.pitakaview.app.receipts.Pictures
 import com.pitakaview.app.assistant.Offer
+import com.pitakaview.app.assistant.ReadValue
 import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -106,10 +107,17 @@ sealed interface ChatLine {
 
     /**
      * [ownWords]: the model's answer was replaced with Fitaka's own sums (see AmountGuard). [offers]: forms to open,
-     * filled in. [notes]: what to check (said small, under the answer).
+     * filled in. [notes]: what to check (said small, under the answer). [read]: what a screenshot showed, value by value
+     * (owner, 2026-12-01: "List what it read"); empty for anything else, and in chats kept before it.
      */
     @Serializable @SerialName("helper")
-    data class Helper(val text: String, val ownWords: Boolean = false, val offers: List<Offer> = emptyList(), val notes: List<String> = emptyList()) : ChatLine
+    data class Helper(
+        val text: String,
+        val ownWords: Boolean = false,
+        val offers: List<Offer> = emptyList(),
+        val notes: List<String> = emptyList(),
+        val read: List<ReadValue> = emptyList(),
+    ) : ChatLine
 }
 
 /**
@@ -281,7 +289,7 @@ class AssistantViewModel(
             val kept = chats?.keepPicture(staged)
             lines += ChatLine.Owner(AssistantText.SCREENSHOT, (kept ?: staged).path)
             val line = try {
-                assistant.screenshotReader().read(staged, original = bytes).let { ChatLine.Helper(it.words, offers = withIds(it.offers), notes = it.notes) }
+                assistant.screenshotReader().read(staged, original = bytes).let { ChatLine.Helper(it.words, offers = withIds(it.offers), notes = it.notes, read = it.read) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CloudProblem) {
@@ -474,6 +482,10 @@ private fun HelperBubble(line: ChatLine.Helper, onOpenOffer: (Offer) -> Unit, fr
         Spacer(Modifier.width(8.dp))
         FitakaCard(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
             CountUpAnswer(line.text, play = fresh)
+            if (line.read.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                ReadList(line.read)
+            }
             line.offers.forEach { offer ->
                 Spacer(Modifier.height(10.dp))
                 OfferPanel(offer) { onOpenOffer(offer) }

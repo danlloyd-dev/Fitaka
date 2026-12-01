@@ -14,6 +14,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.onRoot
+import com.github.takahirom.roborazzi.captureRoboImage
+import com.pitakaview.app.ui.assistant.READ_LIST_TITLE
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -193,6 +196,38 @@ class ScreenshotFlowTest : FlowTestBase() {
      * becomes a bill due on its day in the SPayLater group, with no wallet; read again it is not added twice, and with
      * another amount the same bill is changed. Due a few days from the day the test runs.
      */
+    /**
+     * Owner, 2026-12-01: "wrong or missing values" on pay-later bills, and "List what it read". A bill read without its
+     * due date gets one more look for just that; the chat then lists every value read, the hard-to-read one marked.
+     */
+    @Test
+    fun aMissingDueDateGetsASecondLookAndTheChatListsWhatWasRead() {
+        val due = today().plusDays(4)
+        val shown = java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", java.util.Locale.ENGLISH).format(due)
+        assistantReady()
+        brain.imageAnswer = {
+            if (brain.prompts.last().contains("Look at this screen again")) """{"due_date":"$shown","unsure":["due_date"]}"""
+            else """{"kind":"bill","lender":"SPayLater","amount_due":1500,"minimum_due":150}"""
+        }
+        start()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTag(ASSISTANT_BUTTON_TAG).fetchSemanticsNodes().size == 1 }
+        rule.onNodeWithTag(ASSISTANT_BUTTON_TAG).performClick()
+        rule.waitUntil(5_000) { rule.onAllNodesWithContentDescription(AssistantText.ATTACH).fetchSemanticsNodes().isNotEmpty() }
+        tapDescribed(AssistantText.ATTACH)
+        waitFor(AssistantText.CHECK_AND_SAVE)
+
+        assertEquals("one look, then one more for the due date only", 2, brain.prompts.size)
+        assertTrue(brain.prompts[1].contains("due_date"))
+        assertTrue(brain.schemas[1].contains("due_date") && !brain.schemas[1].contains("amount_due"))
+        assertTrue(shows("${ScreenshotPlans.billName("SPayLater", due)}: ₱1,500.00"))
+        waitFor(READ_LIST_TITLE)
+        rule.onNode(hasContentDescription("Amount due: ₱1,500.00")).assertExists()
+        rule.onNode(hasContentDescription("Minimum due: ₱150.00")).assertExists()
+        rule.onNode(hasContentDescription("Due date: $shown, hard to read, check it")).assertExists()
+        assertTrue(shows("Check the due date: hard to read on the screen."))
+        rule.onRoot().captureRoboImage("build/outputs/roborazzi/flow_read_list.png")
+    }
+
     @Test
     fun aPayLaterMonthlyBillIsAddedToItsGroupOnceAndChangedWhenReadAgain() {
         val due = today().plusDays(4)
