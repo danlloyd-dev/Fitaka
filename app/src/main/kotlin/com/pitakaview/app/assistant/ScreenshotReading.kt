@@ -156,13 +156,16 @@ object ScreenshotPlans {
         append("For a bill: amount_due is the whole amount due this month, due_date when it is due, minimum_due a minimum payment ")
         append("if one is shown, outstanding_balance the whole balance still owed if shown (never put either of those in amount_due), ")
         append("lender the pay-later service (SPayLater for Shopee's). ")
+        append("On a pay-later screen that lists several months' bills (upcoming bills), copy each month's bill into schedule with ")
+        append("its due date and amount (and paid if shown); a total of several bills goes in outstanding_balance, never in amount_due. ")
         append("category: of the owner's categories, the one that fits a spending or an income best. ")
         append("app: the e-wallet or bank app the screen is from (GCash for GLoan and GGives, MariBank for MariLoan, Maya, SeaBank, or a bank's name). ")
         append("from_account and to_account: the wallet, bank or account the money left, and the one it arrived at, as shown. ")
         append("what: what it was for; who: the store, person or lender; reference: the reference or transaction number; fee: a fee shown apart from the amount. ")
         append("Copy each date exactly as the screen shows it (for example Dec 15, 2026 or 15/12/2026), with no year if it shows none. ")
         append("For a loan schedule, copy every payment row you can see, with its date, amount and whether it is paid. ")
-        append("unsure: the names of the fields whose value you could not read clearly (small, blurred, cut off) or had to guess.")
+        append("unsure: the names of the fields whose value you could not read clearly (small, blurred, cut off) or had to guess. ")
+        append("leave a field out when the screen does not show it; never write a word like unsure or unknown as a field's value.")
     }
 
     private fun num() = JsonObject().apply { addProperty("type", "number") }
@@ -282,10 +285,19 @@ object ScreenshotPlans {
                     },
                 )
             }
-            "bill" -> listOfNotNull(
-                words("lender", "Service") ?: words("app", "App"), money("amount_due", "Amount due"), day("due_date", "Due date"),
-                money("minimum_due", "Minimum due"), money("outstanding_balance", "Whole balance"),
-            )
+            "bill" -> {
+                val rows = o.rows(today)
+                val isTotal = rows.size >= 2 && o.centavos("amount_due") == rows.sumOf { it.amountCentavos }
+                listOfNotNull(
+                    words("lender", "Service") ?: words("app", "App"),
+                    money("amount_due", if (isTotal) "Total of the bills" else "Amount due"),
+                    // With several bills listed, each has its own day below.
+                    day("due_date", "Due date").takeIf { rows.size < 2 },
+                    money("minimum_due", "Minimum due"), money("outstanding_balance", "Whole balance"),
+                ) + rows.takeIf { it.size >= 2 }.orEmpty().map {
+                    ReadValue("Bill due ${shownDay.format(it.date)}", Peso.format(it.amountCentavos) + if (it.paid == true) " (paid)" else "", "schedule" in unsure)
+                }
+            }
             else -> emptyList()
         }
     }
@@ -298,17 +310,24 @@ object ScreenshotPlans {
      * with the same amount it is already there; with another, the bill already there is opened to be changed.
      */
     fun bill(o: JsonObject, today: LocalDate, openLoans: List<LoanWithPaid>, receiptFile: String?): ScreenshotResult {
+        val (service, guessed) = billService(o, openLoans)
+        val serviceNote = if (!guessed) emptyList() else listOf(
+            if (service == PAY_LATER) "The screen does not name the service: type it in Platform (for example SPayLater)."
+            else "The screen does not name the service: $service, as on your other bills. Change it in Platform if it is another.",
+        )
+        // Several months' bills listed (SPayLater's "Upcoming Bill", 2026-12-01): each one its own bill.
+        val listed = o.rows(today)
+        if (listed.size >= 2) return bills(o, listed, service, serviceNote, openLoans, receiptFile, today)
         // This month's whole amount due. A minimum payment or the whole balance is never taken for it: a wrong bill is worse
         // than one the owner types. "amount" only when it is not the minimum shown beside it.
         val minimum = o.centavos("minimum_due")
-        val amount = o.centavos("amount_due") ?: o.centavos("amount")?.takeIf { it != minimum }
+        val amount = o.centavos("amount_due") ?: listed.singleOrNull()?.amountCentavos ?: o.centavos("amount")?.takeIf { it != minimum }
             ?: return ScreenshotResult(
                 o.centavos("outstanding_balance")?.let { "I could only find the whole balance (${Peso.format(it)}), not this month's bill. Try a screenshot of the bill itself." }
                     ?: NO_AMOUNT,
                 emptyList(),
             )
-        val due = o.date("due_date", today) ?: o.date("next_due_date", today)
-        val service = (o.text("lender") ?: o.text("app") ?: o.text("who") ?: "Pay later").take(30)
+        val due = o.date("due_date", today) ?: o.date("next_due_date", today) ?: listed.singleOrNull()?.date
         val name = billName(service, due)
         val same = due?.let { openLoans.firstOrNull { it.loan.direction == LoanDirection.I_OWE && it.loan.counterparty.equals(name, ignoreCase = true) } }
         if (same != null && same.loan.totalPayableCentavos == amount) {
@@ -316,6 +335,7 @@ object ScreenshotPlans {
         }
         val notes = buildList {
             if (due == null) add("Pick the due date: the screen does not show it.")
+            addAll(serviceNote)
             add(CHECK)
         }
         val draft = LoanDraft(
@@ -333,6 +353,69 @@ object ScreenshotPlans {
                 notes,
             )
         }
+    }
+
+    private const val PAY_LATER = "Pay later"
+
+    /**
+     * The pay-later service a bill is from, and whether it was guessed: as the screen names it; Shopee's is SPayLater;
+     * else the one service the owner's other bills are from; else "Pay later" (the owner types it in Platform).
+     */
+    private fun billService(o: JsonObject, openLoans: List<LoanWithPaid>): Pair<String, Boolean> {
+        o.text("lender")?.let { return it.take(30) to false }
+        val app = o.text("app") ?: o.text("who")
+        if (app != null && app.contains("shopee", ignoreCase = true)) return "SPayLater" to false
+        if (app != null) return app.take(30) to false
+        val known = openLoans.filter { it.loan.direction == LoanDirection.I_OWE }
+            .mapNotNull { Regex("^(.+?) bill(?: due .+)?$").find(it.loan.counterparty)?.groupValues?.get(1) }
+            .filterNot(::isPlaceholder).distinct()
+        return (known.singleOrNull() ?: PAY_LATER) to true
+    }
+
+    /**
+     * Several months' bills listed on one screen: each one not paid yet is a bill of its own, with its own amount and due
+     * day; a month already in Fitaka as it is is not offered again, and one with another amount opens that bill. A total
+     * shown beside them (the sum of the bills) is said to be the total and is never a bill.
+     */
+    private fun bills(
+        o: JsonObject,
+        listed: List<Row>,
+        service: String,
+        serviceNote: List<String>,
+        openLoans: List<LoanWithPaid>,
+        receiptFile: String?,
+        today: LocalDate,
+    ): ScreenshotResult {
+        val total = listed.sumOf { it.amountCentavos }
+        val shownTotal = o.centavos("amount_due") ?: o.centavos("outstanding_balance")
+        val offers = ArrayList<Offer>()
+        var already = 0
+        for (row in listed.filter { it.paid != true }.sortedBy { it.date }) {
+            val name = billName(service, row.date)
+            val same = openLoans.firstOrNull { it.loan.direction == LoanDirection.I_OWE && it.loan.counterparty.equals(name, ignoreCase = true) }
+            if (same != null && same.loan.totalPayableCentavos == row.amountCentavos) {
+                already++
+                continue
+            }
+            val draft = LoanDraft(
+                who = name, amountCentavos = row.amountCentavos, totalCentavos = row.amountCentavos, plan = LoanPlan.ONE_DATE,
+                firstDueEpochDay = row.date.toEpochDay(), startEpochDay = today.toEpochDay().takeIf { same == null },
+                receiptFile = receiptFile, platform = service, noWallet = same == null,
+            )
+            val summary = if (same == null) "$name: ${Peso.format(row.amountCentavos)}" else "$name: now ${Peso.format(row.amountCentavos)}"
+            offers += Offer.Loan(draft, summary, loanId = same?.loan?.id)
+        }
+        val words = when {
+            offers.isEmpty() -> "These bills are already in Fitaka."
+            already > 0 -> "I read ${offers.size + already} bills; $already already in Fitaka. Save each other one you want to keep."
+            else -> "I read ${offers.size} bills. Save each one you want to keep."
+        }
+        val notes = buildList {
+            if (shownTotal != null && shownTotal == total) add("${Peso.format(shownTotal)} is the total of these ${listed.size} bills, not one bill.")
+            addAll(serviceNote)
+            add(CHECK)
+        }
+        return ScreenshotResult(words, offers, notes)
     }
 
     private val billDay = java.time.format.DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH)
@@ -368,7 +451,7 @@ object ScreenshotPlans {
                     if (draft.firstDueEpochDay == null && o.date("start_date", today) == null) add("next_due_date")
                 }
             }
-            "bill" -> buildList {
+            "bill" -> if (o.rows(today).isNotEmpty()) emptyList() else buildList {
                 if (o.centavos("amount_due") == null) add("amount_due")
                 if (o.date("due_date", today) == null && o.date("next_due_date", today) == null) add("due_date")
             }
@@ -578,7 +661,15 @@ object ScreenshotPlans {
     private fun JsonObject.field(key: String): JsonElement? = get(key)?.takeIf { it.isJsonPrimitive }
 
     private fun JsonObject.text(key: String): String? =
-        field(key)?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { if (key == "kind") it.lowercase(Locale.ROOT) else it }
+        field(key)?.asString?.trim()?.takeIf { it.isNotEmpty() && !isPlaceholder(it) }?.let { if (key == "kind") it.lowercase(Locale.ROOT) else it }
+
+    /**
+     * A word a model writes where a value is not shown ("unsure", "unknown", "N/A"): no value at all. On the owner's
+     * SPayLater screen (2026-12-01) the service was not named and "unsure" was taken for its name.
+     */
+    private val placeholders = setOf("unsure", "unknown", "not shown", "not visible", "not stated", "n/a", "na", "none", "null", "nil", "-", "?", "not sure", "unclear")
+
+    fun isPlaceholder(value: String): Boolean = value.trim().lowercase(Locale.ROOT) in placeholders
 
     private fun JsonObject.int(key: String): Int? = field(key)?.let { runCatching { it.asDouble.toInt() }.getOrNull() }?.takeIf { it in 1..600 }
 

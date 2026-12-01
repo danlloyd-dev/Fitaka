@@ -20,6 +20,7 @@ import com.pitakaview.app.ui.assistant.READ_LIST_TITLE
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.isSelectable
@@ -192,10 +193,53 @@ class ScreenshotFlowTest : FlowTestBase() {
     }
 
     /**
-     * A pay-later account's monthly bill (owner, 2026-12-01: "One SPayLater account", read from "the monthly bill"): it
-     * becomes a bill due on its day in the SPayLater group, with no wallet; read again it is not added twice, and with
-     * another amount the same bill is changed. Due a few days from the day the test runs.
+     * The owner's SPayLater "Upcoming Bill" screen (2026-12-01, "still not detecting my spaylater"): several months' bills
+     * under their total, no service named. Made-up amounts, the same layout, days counted from the day the test runs.
+     * Each month is its own bill under SPayLater (the service of the owner's other bills), never "unsure", never the total.
      */
+    @Test
+    fun anUpcomingBillsScreenOffersEachMonthsBillUnderTheServiceAlreadyKnown() {
+        val days = listOf(14L, 45L, 76L).map { today().plusDays(it) }
+        val shown = java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.ENGLISH)
+        val rows = days.zip(listOf(4100, 2000, 900)).joinToString(",") { (d, a) -> """{"date":"${shown.format(d)}","amount":$a}""" }
+        assistantReady()
+        brain.imageAnswer = { """{"kind":"bill","lender":"unsure","amount_due":7000,"due_date":"${shown.format(days[0])}","schedule":[$rows]}""" }
+        start()
+        runBlocking {
+            container.ledger.addLoan(
+                com.pitakaview.app.data.db.entity.LoanEntity(
+                    direction = com.pitakaview.app.domain.LoanDirection.I_OWE, counterparty = ScreenshotPlans.billName("SPayLater", today().minusDays(16)),
+                    principalCentavos = 350_000, totalPayableCentavos = 350_000, startDate = today().minusDays(40), dueDate = today().minusDays(16),
+                    createdAt = java.time.Instant.now(),
+                ),
+                platform = "SPayLater",
+            ) { null }
+        }
+        rule.waitUntil(5_000) { rule.onAllNodesWithTag(ASSISTANT_BUTTON_TAG).fetchSemanticsNodes().size == 1 }
+        rule.onNodeWithTag(ASSISTANT_BUTTON_TAG).performClick()
+        rule.waitUntil(5_000) { rule.onAllNodesWithContentDescription(AssistantText.ATTACH).fetchSemanticsNodes().isNotEmpty() }
+        tapDescribed(AssistantText.ATTACH)
+        waitFor("I read 3 bills")
+
+        assertEquals("the bills carry their own days and amounts: no second look", 1, brain.prompts.size)
+        assertEquals(3, rule.onAllNodes(hasText(AssistantText.CHECK_AND_SAVE) and hasClickAction()).fetchSemanticsNodes().size)
+        assertTrue(shows("${ScreenshotPlans.billName("SPayLater", days[1])}: ₱2,000.00"))
+        assertFalse("never a bill named unsure", shows("unsure bill"))
+        assertTrue(shows("₱7,000.00 is the total of these 3 bills, not one bill."))
+        rule.onNode(hasContentDescription("Total of the bills: ₱7,000.00")).assertExists()
+        rule.onRoot().captureRoboImage("build/outputs/roborazzi/flow_upcoming_bills.png")
+
+        // The second month's bill, saved: in the SPayLater group with the bill already there, at its own amount.
+        rule.onAllNodes(hasText(AssistantText.CHECK_AND_SAVE) and hasClickAction())[1].performScrollTo().performClick()
+        waitFor("Platform or group")
+        assertEquals("SPayLater", textIn("Platform or group"))
+        tapButton("Save")
+        rule.waitUntil(10_000) { loans().size == 2 }
+        val saved = loans().first { it.loan.dueDate == days[1] }.loan
+        assertEquals(200_000L, saved.totalPayableCentavos)
+        assertEquals(loans().first { it.loan.dueDate != days[1] }.loan.groupId, saved.groupId)
+    }
+
     /**
      * Owner, 2026-12-01: "wrong or missing values" on pay-later bills, and "List what it read". A bill read without its
      * due date gets one more look for just that; the chat then lists every value read, the hard-to-read one marked.
@@ -228,6 +272,11 @@ class ScreenshotFlowTest : FlowTestBase() {
         rule.onRoot().captureRoboImage("build/outputs/roborazzi/flow_read_list.png")
     }
 
+    /**
+     * A pay-later account's monthly bill (owner, 2026-12-01: "One SPayLater account", read from "the monthly bill"): it
+     * becomes a bill due on its day in the SPayLater group, with no wallet; read again it is not added twice, and with
+     * another amount the same bill is changed. Due a few days from the day the test runs.
+     */
     @Test
     fun aPayLaterMonthlyBillIsAddedToItsGroupOnceAndChangedWhenReadAgain() {
         val due = today().plusDays(4)
