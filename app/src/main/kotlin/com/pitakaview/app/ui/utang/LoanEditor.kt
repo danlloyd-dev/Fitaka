@@ -290,7 +290,10 @@ class LoanEditorViewModel(
                     months.setTextAndPlaceCursorAtEnd(LoanInstallments.months(t, e, form.plan).toString())
                 }
                 pictures.draft.load(ReceiptOwner.Loan(row.loan.id))
-            } else if (draft != null) {
+            }
+            // A new loan read from a screenshot, or (with a loan already there) what a screenshot says about it now: a
+            // pay-later bill read again with another amount (ScreenshotPlans.bill). Put over the loan as it was loaded.
+            if (draft != null) {
                 apply(draft)
                 // Before the months box starts watching: nothing to hold back.
                 takeAsIs = false
@@ -399,6 +402,9 @@ class LoanEditorViewModel(
         d.startEpochDay?.let { startDate = LocalDate.ofEpochDay(it) }
         d.paidCount?.let { paidCount.setTextAndPlaceCursorAtEnd(it.toString()) }
         d.walletId?.let { walletId = it }
+        // A pay-later bill: no money came into a wallet, which is said for the owner (a new loan must say where it went).
+        if (d.noWallet && !isEdit) selectMoney(null)
+        d.platform?.let { platform.setTextAndPlaceCursorAtEnd(it) }
         val t = d.totalCentavos
         val e = d.installmentCentavos
         if (d.plan.inInstallments && t != null && e != null) months.setTextAndPlaceCursorAtEnd(LoanInstallments.months(t, e, d.plan).toString())

@@ -302,7 +302,7 @@ fun FitakaRoot(
                                 when (offer) {
                                     is Offer.Entry -> backStack.open(EntryEditorKey(startKind = offer.draft.kind, draft = offer.draft))
                                     is Offer.Payment -> backStack.open(MoveEditorKey(TxPurpose.LOAN_PAYMENT, offer.loanId, offer.draft))
-                                    is Offer.Loan -> backStack.open(LoanEditorKey(draft = offer.draft))
+                                    is Offer.Loan -> backStack.open(LoanEditorKey(loanId = offer.loanId, draft = offer.draft))
                                 }
                             },
                         )

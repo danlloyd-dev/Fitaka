@@ -63,8 +63,8 @@ object AboutText {
         "to send your questions to Cloudflare's free AI on your own free account (or, if you choose the one on the phone, " +
         "to download its model once); you can turn both off. " +
         "It has a playful hand-drawn look with six colour themes in light and dark. " +
-        "This version (1.5.0) adds a calendar of everything logged and everything coming, groups loans by platform " +
-        "in a colour of your choice, and is set in your phone's own font, and feedback is very welcome."
+        "This version (1.6.0) reads a pay-later account's monthly bill, such as SPayLater's, from a screenshot and keeps " +
+        "each month's bill under the account on Utang, and feedback is very welcome."
     const val FONT = "Fonts: Shantell Sans, Mali, Pangolin, Fuzzy Bubbles, Itim. SIL Open Font License 1.1"
     const val ICONS = "Icons: Streamline Freehand (streamlinehq.com), CC BY 4.0, some redrawn"
 }

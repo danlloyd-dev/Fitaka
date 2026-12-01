@@ -18,6 +18,7 @@ import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -29,6 +30,7 @@ import com.pitakaview.app.assistant.AssistantText
 import com.pitakaview.app.ui.assistant.ChatLine
 import com.pitakaview.app.assistant.BrainTurn
 import com.pitakaview.app.assistant.ScriptedBrain
+import com.pitakaview.app.assistant.ScreenshotPlans
 import com.pitakaview.app.assistant.onlineAssistantReady
 import com.pitakaview.app.domain.LoanPlan
 import com.pitakaview.app.receipts.ReceiptOwner
@@ -184,6 +186,62 @@ class ScreenshotFlowTest : FlowTestBase() {
             runBlocking { container.chatStore.load(container.chatStore.mostRecentId()!!) }!!.lines
                 .filterIsInstance<ChatLine.Helper>().flatMap { it.offers }.any { it.saved }
         }
+    }
+
+    /**
+     * A pay-later account's monthly bill (owner, 2026-12-01: "One SPayLater account", read from "the monthly bill"): it
+     * becomes a bill due on its day in the SPayLater group, with no wallet; read again it is not added twice, and with
+     * another amount the same bill is changed. Due a few days from the day the test runs.
+     */
+    @Test
+    fun aPayLaterMonthlyBillIsAddedToItsGroupOnceAndChangedWhenReadAgain() {
+        val due = today().plusDays(4)
+        val name = ScreenshotPlans.billName("SPayLater", due)
+        fun answer(pesos: String) = """{"kind":"bill","lender":"SPayLater","app":"Shopee","amount_due":$pesos,"due_date":"$due"}"""
+        assistantReady()
+        brain.imageAnswer = { answer("3215.50") }
+        start()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTag(ASSISTANT_BUTTON_TAG).fetchSemanticsNodes().size == 1 }
+        rule.onNodeWithTag(ASSISTANT_BUTTON_TAG).performClick()
+        rule.waitUntil(5_000) { rule.onAllNodesWithContentDescription(AssistantText.ATTACH).fetchSemanticsNodes().isNotEmpty() }
+        tapDescribed(AssistantText.ATTACH)
+        waitFor(AssistantText.CHECK_AND_SAVE)
+        assertTrue(shows("$name: ₱3,215.50"))
+        assertTrue("the model was told what a bill is", brain.prompts.single().contains("bill for the monthly bill"))
+
+        tapButton(AssistantText.CHECK_AND_SAVE)
+        waitFor("Platform or group")
+        assertEquals(name, textIn("From whom"))
+        assertEquals("SPayLater", textIn("Platform or group"))
+        assertEquals("3215.50", textIn("How much you borrowed"))
+        rule.onNode(hasText("No wallet") and isSelectable()).assertIsSelected()
+        rule.onNode(hasText("One due date") and isSelectable()).assertIsSelected()
+        tapButton("Save")
+        rule.waitUntil(10_000) { loans().size == 1 }
+        val bill = loans().single().loan
+        assertEquals(321_550L, bill.totalPayableCentavos)
+        assertEquals(due, bill.dueDate)
+        assertEquals("SPayLater", runBlocking { container.database.loanGroupDao().get(bill.groupId!!) }!!.name)
+        assertEquals("no money moved for the bill itself", 0, entries().size)
+
+        // The same screenshot again: already there, nothing to save.
+        waitFor(AssistantText.SAVED)
+        tapDescribed(AssistantText.ATTACH)
+        waitFor("This bill is already in Fitaka")
+        assertFalse(shows(AssistantText.CHECK_AND_SAVE))
+
+        // The bill with another amount: the same bill is opened to be changed, and stays one bill.
+        brain.imageAnswer = { answer("3400") }
+        tapDescribed(AssistantText.ATTACH)
+        waitFor(AssistantText.CHECK_AND_SAVE)
+        tapButton(AssistantText.CHECK_AND_SAVE)
+        waitFor("Edit loan")
+        // A whole amount is written without centavos (EntryFormLogic.plainAmount).
+        rule.waitUntil(5_000) { textIn("Total to pay back, with interest") == "3400" }
+        tapButton("Save")
+        rule.waitUntil(10_000) { loans().single().loan.totalPayableCentavos == 340_000L }
+        assertEquals(1, loans().size)
+        assertEquals(bill.id, loans().single().loan.id)
     }
 
     @Test

@@ -58,6 +58,10 @@ data class LoanDraft(
     val walletId: Long? = null,
     /** The chat card this draft came from, so the card can say it was saved. */
     val offerId: String? = null,
+    /** The platform the loan is grouped under on Utang ("SPayLater"); null leaves the form's box as it is. */
+    val platform: String? = null,
+    /** No money came into a wallet (a pay-later bill: the money went to the purchases), so "No wallet" is picked. */
+    val noWallet: Boolean = false,
 )
 
 /**
@@ -77,8 +81,9 @@ sealed interface Offer {
     @Serializable @SerialName("payment")
     data class Payment(val loanId: Long, val loanName: String, val draft: MoveDraft, override val summary: String, override val saved: Boolean = false) : Offer
 
+    /** A new loan, or with [loanId] the one already in Fitaka that [draft] changes (a bill read again with another amount). */
     @Serializable @SerialName("loan")
-    data class Loan(val draft: LoanDraft, override val summary: String, override val saved: Boolean = false) : Offer
+    data class Loan(val draft: LoanDraft, override val summary: String, override val saved: Boolean = false, val loanId: Long? = null) : Offer
 }
 
 /** The id the chat gave this offer; its draft carries it into the form. */
@@ -138,7 +143,11 @@ object ScreenshotPlans {
             append("and list a row that shows in two parts only once. ")
         }
         append("What does it show? kind: spending, income or transfer for one payment or receipt (transfer only between the owner's own ")
-        append("wallets or banks); loan_payment for a payment made toward a loan; loan for a loan's details or repayment schedule; not_money otherwise. ")
+        append("wallets or banks); loan_payment for a payment made toward a loan; loan for a loan's details or repayment schedule; ")
+        append("bill for the monthly bill of a pay-later or credit account (SPayLater, GGives, Atome, a credit card) that adds up several purchases ")
+        append("into one amount due this month; not_money otherwise. ")
+        append("For a bill: amount_due is the whole amount due this month (not a minimum payment), due_date when it is due, ")
+        append("lender the pay-later service (SPayLater for Shopee's). ")
         append("category: of the owner's categories, the one that fits a spending or an income best. ")
         append("app: the e-wallet or bank app the screen is from (GCash for GLoan and GGives, MariBank for MariLoan, Maya, SeaBank, or a bank's name). ")
         append("from_account and to_account: the wallet, bank or account the money left, and the one it arrived at, as shown. ")
@@ -162,7 +171,8 @@ object ScreenshotPlans {
         add(
             "properties",
             JsonObject().apply {
-                add("kind", str().apply { add("enum", JsonArray().apply { listOf("spending", "income", "transfer", "loan_payment", "loan", "not_money").forEach(::add) }) })
+                add("kind", str().apply { add("enum", JsonArray().apply { listOf("spending", "income", "transfer", "loan_payment", "loan", "bill", "not_money").forEach(::add) }) })
+                add("amount_due", num()); add("due_date", str())
                 add("amount", num()); add("date", str()); add("what", str()); add("who", str()); add("app", str())
                 add("category", if (categories.isEmpty()) str() else str().apply { add("enum", JsonArray().apply { categories.forEach(::add) }) })
                 add("from_account", str()); add("to_account", str()); add("reference", str()); add("fee", num())
@@ -208,9 +218,52 @@ object ScreenshotPlans {
             "spending", "income", "transfer" -> entry(o, today, wallets, expense, income, receiptFile)
             "loan_payment" -> payment(o, today, openLoans, receiptFile, wallets)
             "loan" -> loan(o, today, receiptFile, wallets)
+            "bill" -> bill(o, today, openLoans, receiptFile)
             else -> ScreenshotResult(NOT_MONEY, emptyList())
         }
     }
+
+    /**
+     * A pay-later account's monthly bill (owner, 2026-12-01: SPayLater stacks purchases into one bill a month; "One
+     * SPayLater account", read from "the monthly bill"). Each bill is a loan with one due date, named after its
+     * service and due day and grouped under the service on Utang, so one payment pays it and reminders and the
+     * calendar know it. No wallet: the money went to the purchases. The same bill read again is never added twice:
+     * with the same amount it is already there; with another, the bill already there is opened to be changed.
+     */
+    fun bill(o: JsonObject, today: LocalDate, openLoans: List<LoanWithPaid>, receiptFile: String?): ScreenshotResult {
+        val amount = o.centavos("amount_due") ?: o.centavos("amount") ?: return ScreenshotResult(NO_AMOUNT, emptyList())
+        val due = o.date("due_date") ?: o.date("next_due_date")
+        val service = (o.text("lender") ?: o.text("app") ?: o.text("who") ?: "Pay later").take(30)
+        val name = billName(service, due)
+        val same = due?.let { openLoans.firstOrNull { it.loan.direction == LoanDirection.I_OWE && it.loan.counterparty.equals(name, ignoreCase = true) } }
+        if (same != null && same.loan.totalPayableCentavos == amount) {
+            return ScreenshotResult("This bill is already in Fitaka: $name, ${Peso.format(amount)}.", emptyList())
+        }
+        val notes = buildList {
+            if (due == null) add("Pick the due date: the screen does not show it.")
+            add(CHECK)
+        }
+        val draft = LoanDraft(
+            who = name, amountCentavos = amount, totalCentavos = amount,
+            plan = if (due != null) LoanPlan.ONE_DATE else LoanPlan.NO_DATE, firstDueEpochDay = due?.toEpochDay(),
+            // A bill already there keeps the day it was added.
+            startEpochDay = today.toEpochDay().takeIf { same == null }, receiptFile = receiptFile, platform = service, noWallet = same == null,
+        )
+        return if (same == null) {
+            ScreenshotResult(READ, listOf(Offer.Loan(draft, "$name: ${Peso.format(amount)}")), notes)
+        } else {
+            ScreenshotResult(
+                "This bill is already in Fitaka, at ${Peso.format(same.loan.totalPayableCentavos)}. Here is what the screenshot says.",
+                listOf(Offer.Loan(draft, "$name: now ${Peso.format(amount)}", loanId = same.loan.id)),
+                notes,
+            )
+        }
+    }
+
+    private val billDay = java.time.format.DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH)
+
+    /** "SPayLater bill due Dec 5": each month's bill has a name of its own, so the same bill is known again. */
+    fun billName(service: String, due: LocalDate?): String = if (due == null) "$service bill" else "$service bill due ${billDay.format(due)}"
 
     private fun entry(o: JsonObject, today: LocalDate, wallets: List<WalletEntity>, expense: List<CategoryEntity>, income: List<CategoryEntity>, receiptFile: String?): ScreenshotResult {
         val kind = when (o.text("kind")) {
