@@ -400,6 +400,7 @@ fun FitakaRoot(
                                 onOpen = { backStack.open(LoanKey(it)) },
                                 onSearch = { backStack.open(SearchKey) },
                                 onOpenSettings = { backStack.open(SettingsKey) },
+                                onAddPayday = { backStack.open(PayScheduleEditorKey()) },
                             )
                             Section.IPON -> IponRoute(
                                 onAdd = { backStack.open(GoalEditorKey()) },

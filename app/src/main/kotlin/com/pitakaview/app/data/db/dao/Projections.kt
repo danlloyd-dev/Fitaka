@@ -76,6 +76,12 @@ data class PayReceipt(
     val occurredOn: LocalDate,
 )
 
+/** What was paid on loans from the pay of [day] (the loan payments filed under that kinsenas). */
+data class KinsenasPaid(
+    val day: LocalDate,
+    val centavos: Long,
+)
+
 /** True when money only moved between your own wallets (a transfer or a savings move): neither in nor out. */
 val RecentTransaction.isMove: Boolean get() = fromWalletName != null && toWalletName != null
 

@@ -60,4 +60,10 @@ data class TransactionEntity(
     val importBatchId: Long? = null,
     val externalRef: String? = null,
     val createdAt: Instant,
+    /**
+     * For a LOAN_PAYMENT: the payday whose pay it came from (Utang's kinsenas; owner, 2026-12-01: "Pick the kinsenas
+     * when logging"), so each pay shows what was already paid from it. Null for anything else, and for payments from
+     * before layout version 5. No index, on purpose: an index added to this table makes Room's upgrade rebuild it.
+     */
+    val kinsenasDay: LocalDate? = null,
 )

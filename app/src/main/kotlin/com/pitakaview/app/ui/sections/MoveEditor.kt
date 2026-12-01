@@ -44,6 +44,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pitakaview.app.data.db.FitakaDatabase
+import com.pitakaview.app.data.db.entity.PayScheduleEntity
 import com.pitakaview.app.data.db.entity.TransactionEntity
 import com.pitakaview.app.data.db.entity.WalletEntity
 import com.pitakaview.app.data.prefs.SettingsRepository
@@ -51,6 +52,7 @@ import com.pitakaview.app.data.repo.LedgerRepository
 import com.pitakaview.app.di.LocalAppContainer
 import com.pitakaview.app.domain.EntryFormLogic
 import com.pitakaview.app.domain.LoanDirection
+import com.pitakaview.app.domain.KinsenasPlanner
 import com.pitakaview.app.domain.LoanMath
 import com.pitakaview.app.domain.MoveForm
 import com.pitakaview.app.domain.MoveFormLogic
@@ -183,6 +185,30 @@ class MoveEditorViewModel(
 
     private var existing: TransactionEntity? = null
 
+    /**
+     * For a payment toward a loan the owner owes: the pays it can be filed under (the one before this kinsenas, this one
+     * and the next; KinsenasPlanner.paysAround), and the one picked (owner, 2026-12-01: "Pick the kinsenas when
+     * logging"). Empty without paydays in Kita. Until the owner picks, the pick follows the payment's date.
+     */
+    var pays by mutableStateOf<List<LocalDate>>(emptyList())
+        private set
+    var kinsenasDay by mutableStateOf<LocalDate?>(null)
+        private set
+    private var kinsenasPicked = false
+    private var schedules: List<PayScheduleEntity> = emptyList()
+
+    private fun refreshPays() {
+        if (schedules.isEmpty()) return
+        if (!kinsenasPicked) kinsenasDay = KinsenasPlanner.payFor(schedules, date)
+        pays = (KinsenasPlanner.paysAround(schedules, date) + listOfNotNull(kinsenasDay)).distinct().sorted()
+    }
+
+    fun selectKinsenas(day: LocalDate?) {
+        kinsenasDay = day
+        kinsenasPicked = true
+        refreshPays()
+    }
+
     val wallets: StateFlow<List<WalletEntity>> = db.walletDao().observeActiveWithBalance()
         .map { rows -> rows.map { it.wallet } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -268,6 +294,15 @@ class MoveEditorViewModel(
                     pictures.draft.addStaged(d.receiptFile)
                 }
             }
+            // Which pay a payment on a loan the owner owes came from: as filed, or this kinsenas for a new one.
+            if (kind == TxPurpose.LOAN_PAYMENT && target?.loanDirection == LoanDirection.I_OWE) {
+                schedules = db.payScheduleDao().observeActive().first()
+                if (tx != null) {
+                    kinsenasDay = tx.kinsenasDay
+                    kinsenasPicked = true
+                }
+                refreshPays()
+            }
             loaded = true
         }
     }
@@ -278,11 +313,12 @@ class MoveEditorViewModel(
 
     fun selectDate(value: LocalDate) {
         date = value
+        refreshPays()
     }
 
     fun save() {
         val to = target ?: return
-        val form = MoveForm(amount.text.toString(), walletId, date, note.text.toString())
+        val form = MoveForm(amount.text.toString(), walletId, date, note.text.toString(), kinsenasDay = kinsenasDay)
         tried = true
         if (problems.isNotEmpty()) {
             refusedSaves++
@@ -357,6 +393,9 @@ data class MoveEditorUi(
     val saveError: String? = null,
     /** Goes up at each Save refused for a problem (see FitakaScreen's reveal). */
     val refusedSaves: Int = 0,
+    /** A loan payment: the pays it can be filed under, and the one picked (null: none). Empty: no choice shown. */
+    val pays: List<LocalDate> = emptyList(),
+    val kinsenasDay: LocalDate? = null,
 )
 
 @Composable
@@ -386,10 +425,11 @@ fun MoveEditorRoute(transactionId: Long?, purpose: TxPurpose?, linkId: Long?, on
             walletLabel = MoveText.walletLabel(target.purpose, target.loanDirection),
             wallets = wallets, walletId = vm.walletId, date = vm.date, today = today, isEdit = vm.isEdit,
             info = vm.info, mostCentavos = vm.mostCentavos, leastCentavos = vm.leastCentavos, canDelete = vm.canDelete,
-            problems = vm.problems, saveError = vm.saveError,
+            problems = vm.problems, saveError = vm.saveError, pays = vm.pays, kinsenasDay = vm.kinsenasDay,
         ),
         amount = vm.amount, note = vm.note,
         onWallet = vm::selectWallet, onDate = vm::selectDate, onSave = vm::save, onDelete = vm::delete, onBack = onDone,
+        onKinsenas = vm::selectKinsenas,
         pictures = vm.pictures.ui(canRead),
         pictureActions = FormPicturesActions(onPicture = { vm.pictures.draft.add(it) }, onRemove = vm.pictures.draft::remove, onScreenshot = { vm.fillFromScreenshot(it) }),
     )
@@ -407,6 +447,7 @@ fun MoveEditorContent(
     onBack: () -> Unit,
     pictures: FormPicturesUi = FormPicturesUi(),
     pictureActions: FormPicturesActions = FormPicturesActions.None,
+    onKinsenas: (LocalDate?) -> Unit = {},
 ) {
     val c = FitakaTheme.colors
     val type = MaterialTheme.typography
@@ -468,6 +509,9 @@ fun MoveEditorContent(
             )
         }
         item(key = "date") { DateChoice(ui.date, ui.today, onDate) }
+        if (ui.pays.isNotEmpty()) {
+            item(key = "kinsenas") { KinsenasChoice(ui.pays, ui.kinsenasDay, ui.date, onKinsenas) }
+        }
         picturesItem(pictures, pictureActions)
         item(key = "note") { FitakaTextField(state = note, label = "Note", placeholder = "Optional") }
         if (ui.isEdit) {

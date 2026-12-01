@@ -40,8 +40,11 @@ import kotlinx.coroutines.Dispatchers
  *    colour) and a plain column `loans.groupId`. Room's automatic migration from 3 is one ALTER TABLE ADD COLUMN
  *    and one new table: no foreign key and no index on `loans`, either of which makes Room rebuild that table
  *    (see LoanEntity.groupId). Every loan from before it is in no group.
+ *  - 5 (2026-12-01): a plain column `transactions.kinsenasDay` (the payday a loan payment came from). One ALTER TABLE
+ *    ADD COLUMN, no index (an index makes Room rebuild `transactions`, which pictures point at). Every entry from
+ *    before it is filed under no kinsenas.
  */
-const val FITAKA_DB_VERSION = 4
+const val FITAKA_DB_VERSION = 5
 
 /**
  * Room's fingerprint of version [FITAKA_DB_VERSION]'s layout, which Room writes into every Fitaka database
@@ -52,7 +55,10 @@ const val FITAKA_DB_VERSION = 4
  * and Room carries it forward through the migrations when the app opens it, as it does after an update.
  * StoredNamesTest holds each fingerprint to its schema file.
  */
-const val FITAKA_DB_IDENTITY = "131187e4a362e18e3904217f5dea6d33"
+const val FITAKA_DB_IDENTITY = "0f589bfe8e65c937ad35e31258c070ec"
+
+/** Version 4's fingerprint: every database and backup made by 1.5.0 and 1.6.0 carries it. */
+const val FITAKA_DB_IDENTITY_V4 = "131187e4a362e18e3904217f5dea6d33"
 
 /** Version 3's fingerprint: every database and backup made by 1.3.0 and 1.4.0 carries it. */
 const val FITAKA_DB_IDENTITY_V3 = "bda4b7ad302c22cef982aafba4e57128"
@@ -65,7 +71,10 @@ const val FITAKA_DB_IDENTITY_V1 = "dcffe3a34ad6eab4e0ceef41a2738b77"
 
 /** Each layout version this app can open, with its fingerprint. */
 val FITAKA_DB_IDENTITIES: Map<Int, String> =
-    mapOf(1 to FITAKA_DB_IDENTITY_V1, 2 to FITAKA_DB_IDENTITY_V2, 3 to FITAKA_DB_IDENTITY_V3, FITAKA_DB_VERSION to FITAKA_DB_IDENTITY)
+    mapOf(
+        1 to FITAKA_DB_IDENTITY_V1, 2 to FITAKA_DB_IDENTITY_V2, 3 to FITAKA_DB_IDENTITY_V3, 4 to FITAKA_DB_IDENTITY_V4,
+        FITAKA_DB_VERSION to FITAKA_DB_IDENTITY,
+    )
 
 /**
  * All data lives in this one on-device file. Schema versions are exported to app/schemas; every
@@ -87,7 +96,7 @@ val FITAKA_DB_IDENTITIES: Map<Int, String> =
     version = FITAKA_DB_VERSION,
     exportSchema = true,
     // Worked out by Room from the two exported layouts (app/schemas) and checked against them when built.
-    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4)],
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5)],
 )
 @ColumnTypeConverters(Converters::class)
 abstract class FitakaDatabase : RoomDatabase() {

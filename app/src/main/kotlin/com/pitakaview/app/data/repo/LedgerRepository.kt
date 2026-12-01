@@ -6,8 +6,14 @@ import com.pitakaview.app.data.db.entity.ImportBatchEntity
 import com.pitakaview.app.data.db.entity.LoanEntity
 import com.pitakaview.app.data.db.entity.LoanGroupEntity
 import com.pitakaview.app.data.db.entity.TransactionEntity
+import com.pitakaview.app.domain.EntryFormLogic
 import com.pitakaview.app.domain.GroupColor
+import com.pitakaview.app.domain.KinsenasItem
 import com.pitakaview.app.domain.LedgerRules
+import com.pitakaview.app.domain.LoanDirection
+import com.pitakaview.app.domain.MoveForm
+import com.pitakaview.app.domain.MoveFormLogic
+import com.pitakaview.app.domain.MoveTarget
 import com.pitakaview.app.domain.TxPurpose
 import com.pitakaview.app.domain.importing.ImportPlanner
 import com.pitakaview.app.domain.isOwnMove
@@ -85,6 +91,21 @@ class LedgerRepository(private val db: FitakaDatabase) {
 
     /** The colour a group's card wears on Utang. */
     suspend fun setGroupColor(groupId: Long, color: GroupColor) = db.loanGroupDao().setColor(groupId, color.name)
+
+    /**
+     * Pays a whole kinsenas (owner, 2026-12-01: "Pay all in one tap"): one payment per loan, of what [items] says it asks
+     * for, from [walletId] on [on], each made as the payment form makes it and filed under [payday], the pay it came
+     * from. All or nothing: a row a rule refuses stops every one. Returns the new entries' ids.
+     */
+    suspend fun payKinsenas(items: List<KinsenasItem>, walletId: Long, on: LocalDate, payday: LocalDate, now: Instant): List<Long> = db.withWriteTransaction {
+        items.map { item ->
+            val target = MoveTarget(TxPurpose.LOAN_PAYMENT, loanId = item.loanId, loanDirection = LoanDirection.I_OWE)
+            val form = MoveForm(EntryFormLogic.plainAmount(item.centavos), walletId, on, note = KINSENAS_NOTE, kinsenasDay = payday)
+            val row = MoveFormLogic.toTransaction(form, target, null, now)
+            checkValid(row)
+            transactions.insert(row)
+        }
+    }
 
     /**
      * Runs [change], inside the caller's write transaction, and refuses it (the transaction is rolled back)
@@ -302,6 +323,9 @@ class LedgerRepository(private val db: FitakaDatabase) {
         require(problems.isEmpty()) { "Invalid ${tx.purpose} row: $problems" }
     }
 }
+
+/** The note on each payment made by "Pay all" for a kinsenas, so it can be told from one made by hand. */
+const val KINSENAS_NOTE = "Paid with the kinsenas"
 
 /** A change would take more out of savings goal [goalId] than was put into it. */
 class GoalBelowZeroException(val goalId: Long) :

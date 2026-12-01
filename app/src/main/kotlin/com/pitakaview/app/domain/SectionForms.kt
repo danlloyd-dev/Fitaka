@@ -286,6 +286,8 @@ data class MoveForm(
     val walletId: Long? = null,
     val date: LocalDate,
     val note: String = "",
+    /** For a loan payment: the payday whose pay it came from (Utang's kinsenas), or null for none. */
+    val kinsenasDay: LocalDate? = null,
 )
 
 enum class MoveProblem {
@@ -349,6 +351,8 @@ object MoveFormLogic {
             purpose = target.purpose, amountCentavos = amount, occurredOn = form.date, fromWalletId = from, toWalletId = to,
             categoryId = null, note = form.note.trim().ifEmpty { null },
             loanId = target.loanId, goalId = target.goalId, baonId = target.baonId, payScheduleId = null,
+            // Only a loan payment is filed under the pay it came from.
+            kinsenasDay = form.kinsenasDay.takeIf { target.purpose == TxPurpose.LOAN_PAYMENT },
         )
     }
 
@@ -361,5 +365,6 @@ object MoveFormLogic {
 
     fun fromTransaction(tx: TransactionEntity) = MoveForm(
         amountText = EntryFormLogic.plainAmount(tx.amountCentavos), walletId = chosenWallet(tx), date = tx.occurredOn, note = tx.note.orEmpty(),
+        kinsenasDay = tx.kinsenasDay,
     )
 }

@@ -2,6 +2,7 @@ package com.pitakaview.app.data
 
 import com.pitakaview.app.data.db.FITAKA_DB_IDENTITY_V2
 import com.pitakaview.app.data.db.FITAKA_DB_IDENTITY_V3
+import com.pitakaview.app.data.db.FITAKA_DB_IDENTITY_V4
 import androidx.room3.Room
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
@@ -158,6 +159,34 @@ class DatabaseUpgradeTest {
             assertEquals(FITAKA_DB_IDENTITY, c.text("SELECT identity_hash FROM room_master_table WHERE id = 42"))
             assertEquals("ok", c.text("PRAGMA integrity_check"))
             assertEquals("the payment still points at its loan", "7", c.text("SELECT loanId FROM transactions WHERE id = 1"))
+        }
+    }
+
+    /**
+     * Version 4 (1.5.0 and 1.6.0): every entry, and a picture kept with the payment, survive the upgrade to 5, and no
+     * payment is filed under a pay yet. The picture is the point again: had Room rebuilt `transactions` (it does for a new
+     * index on it), dropping the old table would have taken the entries' pictures with it.
+     */
+    @Test
+    fun aVersionFourDatabaseKeepsEveryEntryAndItsPictureAndFilesNothingUnderAPay() = runBlocking {
+        val file = versionFile(4)
+        BundledSQLiteDriver().open(file.absolutePath).use { c ->
+            assertEquals(FITAKA_DB_IDENTITY_V4, c.text("SELECT identity_hash FROM room_master_table WHERE id = 42"))
+            c.run("INSERT INTO receipts (id, transactionId, loanId, fileName, addedAt) VALUES (1, 1, NULL, 'receipt.jpg', 0)")
+        }
+        val db = open(file)
+        val loan = db.loanDao().observeWithPaid(7).first()!!
+        assertEquals("Tita Baby", loan.loan.counterparty)
+        assertEquals(100_000L, loan.paidCentavos)
+        val payment = db.transactionDao().get(1)!!
+        assertEquals(100_000L, payment.amountCentavos)
+        assertNull("a payment from before layout 5 is filed under no pay", payment.kinsenasDay)
+        assertEquals(listOf("receipt.jpg"), db.receiptDao().allFileNames())
+        db.close()
+        BundledSQLiteDriver().open(file.absolutePath).use { c ->
+            assertEquals(FITAKA_DB_VERSION.toString(), c.text("PRAGMA user_version"))
+            assertEquals(FITAKA_DB_IDENTITY, c.text("SELECT identity_hash FROM room_master_table WHERE id = 42"))
+            assertEquals("ok", c.text("PRAGMA integrity_check"))
         }
     }
 

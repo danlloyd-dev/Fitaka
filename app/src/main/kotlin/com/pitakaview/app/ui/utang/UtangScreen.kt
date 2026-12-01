@@ -18,6 +18,18 @@ import com.pitakaview.app.data.db.dao.LoanWithPaid
 import com.pitakaview.app.data.db.dao.RecentTransaction
 import com.pitakaview.app.data.db.entity.LoanEntity
 import com.pitakaview.app.data.db.entity.LoanGroupEntity
+import com.pitakaview.app.data.db.entity.PayScheduleEntity
+import com.pitakaview.app.data.db.entity.WalletEntity
+import com.pitakaview.app.data.prefs.SettingsRepository
+import com.pitakaview.app.domain.AheadOption
+import com.pitakaview.app.domain.KinsenasPlan
+import com.pitakaview.app.domain.KinsenasPlanner
+import com.pitakaview.app.domain.PulledPayment
+import com.pitakaview.app.ui.OneAtATime
+import java.time.Instant
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import com.pitakaview.app.data.repo.LedgerRepository
 import com.pitakaview.app.domain.GroupColor
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -76,12 +88,25 @@ data class UtangUi(
      */
     val iOweItems: List<UtangItem> = iOwe.map { UtangItem.One(it) },
     val owedToMeItems: List<UtangItem> = owedToMe.map { UtangItem.One(it) },
+    /** What to pay from this pay and the next (KinsenasPlanner), and whether any payday is set up in Kita. */
+    val kinsenas: KinsenasPlan = KinsenasPlan(),
+    val hasPaydays: Boolean = false,
+    /** The wallets "Pay all" can pay from, and the one picked (at first the one the pay lands in). */
+    val wallets: List<WalletEntity> = emptyList(),
+    val payFromWalletId: Long? = null,
 ) {
     val isEmpty: Boolean get() = iOwe.isEmpty() && owedToMe.isEmpty() && settled.isEmpty()
 }
 
 object UtangUiBuilder {
-    fun build(loans: List<LoanWithPaid>, today: LocalDate, groups: List<LoanGroupEntity> = emptyList()): UtangUi {
+    fun build(
+        loans: List<LoanWithPaid>,
+        today: LocalDate,
+        groups: List<LoanGroupEntity> = emptyList(),
+        schedules: List<PayScheduleEntity> = emptyList(),
+        pulled: Set<PulledPayment> = emptySet(),
+        paidByDay: Map<LocalDate, Long> = emptyMap(),
+    ): UtangUi {
         val (settled, open) = loans.partition { LoanMath.isSettled(it.loan, it.paidCentavos) }
         // Soonest due first; loans with no date after those, oldest first.
         val byDue = open.sortedWith(compareBy<LoanWithPaid> { LoanMath.nextDue(it.loan, it.paidCentavos)?.date ?: LocalDate.MAX }.thenBy { it.loan.id })
@@ -97,6 +122,8 @@ object UtangUiBuilder {
             loaded = true,
             iOweItems = LoanGroupBuilder.items(loans(LoanDirection.I_OWE), groups, today),
             owedToMeItems = LoanGroupBuilder.items(loans(LoanDirection.OWED_TO_ME), groups, today),
+            kinsenas = KinsenasPlanner.plan(today, schedules, open, pulled, paidByDay),
+            hasPaydays = schedules.any { it.isActive },
         )
     }
 
@@ -146,10 +173,74 @@ object UtangUiBuilder {
     }
 }
 
-class UtangViewModel(db: FitakaDatabase, today: StateFlow<LocalDate>, private val ledger: LedgerRepository? = null) : ViewModel() {
-    val ui: StateFlow<UtangUi> = combine(db.loanDao().observeAllWithPaid(), db.loanGroupDao().observeAll(), today) { loans, groups, day ->
-        UtangUiBuilder.build(loans, day, groups)
+@OptIn(ExperimentalCoroutinesApi::class)
+class UtangViewModel(
+    db: FitakaDatabase,
+    private val today: StateFlow<LocalDate>,
+    private val ledger: LedgerRepository? = null,
+    private val settings: SettingsRepository? = null,
+    private val now: () -> Instant = Instant::now,
+) : ViewModel() {
+    /** What the kinsenas card needs besides the loans: paydays, wallets, payments moved in, and what each pay paid. */
+    private data class Pays(
+        val schedules: List<PayScheduleEntity>,
+        val wallets: List<WalletEntity>,
+        val pulled: Set<PulledPayment>,
+        val paid: Map<LocalDate, Long>,
+    )
+
+    private val pays = today.flatMapLatest { day ->
+        combine(
+            db.payScheduleDao().observeActive(),
+            db.walletDao().observeActiveWithBalance(),
+            settings?.kinsenasAhead ?: flowOf(emptySet()),
+            db.transactionDao().observeKinsenasPaid(since = day),
+        ) { schedules, wallets, pulled, paid ->
+            Pays(schedules, wallets.map { it.wallet }, pulled.mapNotNull(PulledPayment::parse).toSet(), paid.associate { it.day to it.centavos })
+        }
+    }
+
+    /** The wallet picked to pay from; until one is, the one the pay lands in (the first payday's), else the first. */
+    private val picked = MutableStateFlow<Long?>(null)
+
+    val ui: StateFlow<UtangUi> = combine(db.loanDao().observeAllWithPaid(), db.loanGroupDao().observeAll(), today, pays, picked) { loans, groups, day, p, pick ->
+        val ids = p.wallets.map { it.id }
+        val payFrom = pick?.takeIf { it in ids } ?: p.schedules.firstOrNull { it.isActive && it.walletId in ids }?.walletId ?: ids.firstOrNull()
+        UtangUiBuilder.build(loans, day, groups, p.schedules, p.pulled, p.paid).copy(wallets = p.wallets, payFromWalletId = payFrom)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UtangUi())
+
+    private val paying = OneAtATime()
+
+    fun payFrom(walletId: Long) {
+        picked.value = walletId
+    }
+
+    /** Pays everything in this kinsenas from the wallet picked, filed under its payday; a second tap does nothing. */
+    fun payAll() {
+        val shown = ui.value
+        val k = shown.kinsenas.kinsenas.firstOrNull() ?: return
+        val wallet = shown.payFromWalletId ?: return
+        if (k.items.isEmpty()) return
+        paying.launch(viewModelScope) {
+            ledger?.payKinsenas(k.items, wallet, today.value, k.payday, now())
+            // What was moved in is paid now: forget it.
+            val paidLoans = k.items.map { it.loanId }.toSet()
+            settings?.updateKinsenasAhead { keys -> keys.filterNot { PulledPayment.parse(it)?.loanId in paidLoans }.toSet() }
+            true
+        }
+    }
+
+    /** Moves a later payment into this kinsenas, to be paid ahead from this pay. */
+    fun payAhead(option: AheadOption) {
+        viewModelScope.launch { settings?.updateKinsenasAhead { it + PulledPayment(option.loanId, option.due).key() } }
+    }
+
+    /** Moves the latest payment moved in for [loanId] back to its own pay. */
+    fun moveBack(loanId: Long) {
+        val item = ui.value.kinsenas.kinsenas.firstOrNull()?.items?.firstOrNull { it.loanId == loanId } ?: return
+        val last = item.aheadDues.maxOrNull() ?: return
+        viewModelScope.launch { settings?.updateKinsenasAhead { it - PulledPayment(loanId, last).key() } }
+    }
 
     /** The groups unfolded on screen: closed when Utang opens, kept while the owner looks at a loan and comes back. */
     private val _open = MutableStateFlow<Set<Long>>(emptySet())
@@ -163,12 +254,16 @@ class UtangViewModel(db: FitakaDatabase, today: StateFlow<LocalDate>, private va
 }
 
 @Composable
-fun UtangRoute(onAdd: () -> Unit, onOpen: (Long) -> Unit, onSearch: () -> Unit, onOpenSettings: () -> Unit) {
+fun UtangRoute(onAdd: () -> Unit, onOpen: (Long) -> Unit, onSearch: () -> Unit, onOpenSettings: () -> Unit, onAddPayday: () -> Unit = {}) {
     val container = LocalAppContainer.current
-    val vm = viewModel { UtangViewModel(container.database, container.dayClock.today, container.ledger) }
+    val vm = viewModel { UtangViewModel(container.database, container.dayClock.today, container.ledger, container.settings) }
     val ui by vm.ui.collectAsStateWithLifecycle()
     val open by vm.open.collectAsStateWithLifecycle()
-    UtangContent(ui, onAdd, onOpen, onSearch, onOpenSettings, openGroups = open, onToggleGroup = vm::toggle, onGroupColor = vm::setColor)
+    val today by container.dayClock.today.collectAsStateWithLifecycle()
+    UtangContent(
+        ui, onAdd, onOpen, onSearch, onOpenSettings, openGroups = open, onToggleGroup = vm::toggle, onGroupColor = vm::setColor,
+        today = today, onPayFrom = vm::payFrom, onPayAll = vm::payAll, onAddPayday = onAddPayday, onPayAhead = vm::payAhead, onMoveBack = vm::moveBack,
+    )
 }
 
 @Composable
@@ -181,6 +276,12 @@ fun UtangContent(
     openGroups: Set<Long> = emptySet(),
     onToggleGroup: (Long) -> Unit = {},
     onGroupColor: (Long, GroupColor) -> Unit = { _, _ -> },
+    today: LocalDate = LocalDate.now(),
+    onPayFrom: (Long) -> Unit = {},
+    onPayAll: () -> Unit = {},
+    onAddPayday: () -> Unit = {},
+    onPayAhead: (AheadOption) -> Unit = {},
+    onMoveBack: (Long) -> Unit = {},
 ) {
     val section = Section.UTANG
     FitakaScreen(
@@ -190,6 +291,15 @@ fun UtangContent(
         actions = { MainPageActions(onSearch, onOpenSettings) },
     ) {
         item(key = "totals") { SectionTotalsCard(section, listOf("You owe" to ui.iOweCentavos, "Owed to you" to ui.owedToMeCentavos)) }
+        // What to pay from each pay: only while there is something owed.
+        if (ui.iOwe.isNotEmpty()) {
+            item(key = "kinsenas") {
+                KinsenasCard(
+                    ui.kinsenas, ui.hasPaydays, today, ui.wallets, ui.payFromWalletId,
+                    onPayFrom = onPayFrom, onPayAll = onPayAll, onAddPayday = onAddPayday, onPayAhead = onPayAhead, onMoveBack = onMoveBack,
+                )
+            }
+        }
         item(key = "add") {
             FitakaButton("Add a loan", onClick = onAdd, modifier = Modifier.fillMaxWidth(), style = FitakaButtonStyle.Primary, icon = FitakaIcons.Add)
         }

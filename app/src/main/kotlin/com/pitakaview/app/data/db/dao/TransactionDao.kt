@@ -185,6 +185,16 @@ interface TransactionDao {
     )
     suspend fun exportRows(): List<ExportRow>
 
+    /** What was paid on loans from each pay since [since]: the loan payments filed under a kinsenas, added up per payday. */
+    @Query(
+        """
+        SELECT kinsenasDay AS day, SUM(amountCentavos) AS centavos FROM transactions
+        WHERE purpose = :payment AND kinsenasDay >= :since
+        GROUP BY kinsenasDay
+        """,
+    )
+    fun observeKinsenasPaid(since: LocalDate, payment: TxPurpose = TxPurpose.LOAN_PAYMENT): Flow<List<KinsenasPaid>>
+
     /** When pay was received for each schedule: the income rows that carry a pay schedule. */
     @Query(
         """

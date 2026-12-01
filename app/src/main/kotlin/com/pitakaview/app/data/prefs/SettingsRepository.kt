@@ -117,6 +117,17 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         }
     }
 
+    /**
+     * Loan payments moved into this kinsenas to be paid ahead from this pay (owner, 2026-12-01), as PulledPayment keys
+     * ("loanId:epochDay"). Planning only: a payment once made leaves it by itself (its day is no longer due).
+     */
+    val kinsenasAhead: Flow<Set<String>> = prefs.map { it[KINSENAS_AHEAD] ?: emptySet() }.distinctUntilChanged()
+
+    /** Changes the payments moved into this kinsenas, in one write. */
+    suspend fun updateKinsenasAhead(change: (Set<String>) -> Set<String>) {
+        store.edit { it[KINSENAS_AHEAD] = change(it[KINSENAS_AHEAD] ?: emptySet()) }
+    }
+
     /** Whether the first-run welcome has been finished or skipped. It is shown at most once. */
     val onboardingDone: Flow<Boolean> = prefs.map { it[ONBOARDING_DONE] ?: false }.distinctUntilChanged()
 
@@ -252,6 +263,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         internal val REMINDER_CHECK = longPreferencesKey("reminder_check_at")
         internal val REMINDER_CHECK_BACKGROUND = booleanPreferencesKey("reminder_check_in_background")
         internal val REMINDERS_SHOWN = stringSetPreferencesKey("reminders_shown")
+        internal val KINSENAS_AHEAD = stringSetPreferencesKey("kinsenas_ahead")
 
         /**
          * The file every choice in Settings is kept in (files/datastore/settings.preferences_pb). It has been
