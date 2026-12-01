@@ -57,7 +57,7 @@ class UtangIponBaonPhoneFlowTest : FlowTestBase() {
         start()
         addLoanWithPayment()
         tapTab("Utang")
-        waitFor("Owed to you")
+        waitForCard("Tita Baby")
         rule.onNode(hasText("Tita Baby") and hasClickAction()).performClick()
         waitFor("Left to pay")
 
@@ -77,7 +77,7 @@ class UtangIponBaonPhoneFlowTest : FlowTestBase() {
         start()
         addLoanWithPayment()
         tapTab("Utang")
-        waitFor("Owed to you")
+        waitForCard("Tita Baby")
         rule.onNode(hasText("Tita Baby") and hasClickAction()).performClick()
         waitFor("Left to pay")
         rule.onNode(hasText("Edit loan") and hasClickAction()).assertIsDisplayed().performClick()

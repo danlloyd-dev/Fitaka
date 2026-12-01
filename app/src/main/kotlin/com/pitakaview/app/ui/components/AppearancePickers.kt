@@ -142,7 +142,7 @@ fun StylePicker(selected: UiStyle, onSelect: (UiStyle) -> Unit, modifier: Modifi
     )
 }
 
-/** The five handwritten fonts, each name written in its own font. */
+/** The phone's own font and the five handwritten ones, each name written in its own font. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FontPicker(selected: FontChoice, onSelect: (FontChoice) -> Unit, modifier: Modifier = Modifier) {

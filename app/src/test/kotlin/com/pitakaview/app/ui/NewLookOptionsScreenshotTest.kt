@@ -57,7 +57,8 @@ class NewLookOptionsScreenshotTest {
     @Test
     @Config(qualifiers = "w400dp-h1000dp-hdpi")
     fun theOtherFonts() {
-        for (font in FontChoice.entries - FontChoice.SHANTELL) {
+        // The galleries above are in the default font (the phone's own since 2026-12-01); these are the rest.
+        for (font in FontChoice.entries - FontChoice.SYSTEM) {
             gallery("font_${font.name.lowercase()}", ThemeId.MANGO, DarkModePref.LIGHT, AppearanceSettings(font = font))
         }
     }

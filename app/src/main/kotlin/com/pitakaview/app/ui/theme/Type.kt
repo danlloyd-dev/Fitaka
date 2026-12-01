@@ -40,8 +40,9 @@ val FuzzyBubbles = FontFamily(
     Font(R.font.fuzzy_bubbles_bold, FontWeight.Bold),
 )
 
-/** The font files behind each choice in Settings. */
+/** The font files behind each choice in Settings; the phone's own font has none of the app's. */
 fun FontChoice.family(): FontFamily = when (this) {
+    FontChoice.SYSTEM -> FontFamily.Default
     FontChoice.SHANTELL -> ShantellSans
     FontChoice.MALI -> Mali
     FontChoice.PANGOLIN -> Pangolin

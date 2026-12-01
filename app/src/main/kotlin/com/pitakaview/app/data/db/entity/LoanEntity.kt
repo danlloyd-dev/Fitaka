@@ -42,4 +42,12 @@ data class LoanEntity(
      * (that money left long before Fitaka knew of it). Since layout version 2; 0 for loans from before it.
      */
     @ColumnInfo(defaultValue = "0") val paidBeforeCentavos: Long = 0,
+    /**
+     * The platform or lender the loan is grouped under on Utang ([LoanGroupEntity]), or null for none. Since layout
+     * version 4; null for every loan from before it. No foreign key and no index, on purpose: either one makes Room's
+     * upgrade rebuild `loans` (copy, DROP TABLE, rename; seen in its generated migration, 2026-12-01), and with foreign
+     * keys on, dropping it would take every loan's pictures with it (receipts CASCADE) or stop the upgrade (payments
+     * RESTRICT). A plain column is added in place. A person has a few loans: no index is needed to find a group's.
+     */
+    val groupId: Long? = null,
 )

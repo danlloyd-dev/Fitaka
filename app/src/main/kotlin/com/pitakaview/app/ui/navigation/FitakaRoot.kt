@@ -61,6 +61,8 @@ import com.pitakaview.app.ui.backup.BackupRoute
 import com.pitakaview.app.ui.baon.BaonDetailRoute
 import com.pitakaview.app.ui.baon.BaonEditorRoute
 import com.pitakaview.app.ui.baon.BaonRoute
+import com.pitakaview.app.ui.calendar.CalendarLink
+import com.pitakaview.app.ui.calendar.CalendarRoute
 import com.pitakaview.app.ui.categories.CategoriesRoute
 import com.pitakaview.app.ui.categories.CategoryEditorRoute
 import com.pitakaview.app.ui.components.FitakaBottomBar
@@ -100,6 +102,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable data object HomeKey : NavKey
 @Serializable data class SectionKey(val section: Section) : NavKey
+@Serializable data object CalendarKey : NavKey
 @Serializable data object SettingsKey : NavKey
 
 /**
@@ -138,10 +141,11 @@ import kotlinx.serialization.Serializable
 @Serializable data object CategoriesKey : NavKey
 @Serializable data class CategoryEditorKey(val categoryId: Long? = null, val kind: CategoryKind = CategoryKind.EXPENSE) : NavKey
 
-/** Tab index for a key (Home = 0, then the sections in order), or null for pushed screens. */
+/** Tab index for a key (Home = 0, then the sections in order, then Calendar), or null for pushed screens. */
 fun NavKey.tabIndex(): Int? = when (this) {
     HomeKey -> 0
     is SectionKey -> 1 + section.ordinal
+    CalendarKey -> CALENDAR_TAB
     else -> null
 }
 
@@ -162,7 +166,11 @@ fun NavBackStack<NavKey>.close(screen: NavKey) {
 }
 
 fun NavBackStack<NavKey>.goToTab(index: Int) {
-    val key: NavKey = if (index == 0) HomeKey else SectionKey(Section.entries[index - 1])
+    val key: NavKey = when (index) {
+        0 -> HomeKey
+        CALENDAR_TAB -> CalendarKey
+        else -> SectionKey(Section.entries[index - 1])
+    }
     if (lastOrNull() == key) return
     removeAll { it != HomeKey }
     if (key != HomeKey) add(key)
@@ -409,6 +417,20 @@ fun FitakaRoot(
                                 onOpenSettings = { backStack.open(SettingsKey) },
                             )
                         }
+                    }
+                    entry<CalendarKey>(metadata = tabMetadata) {
+                        CalendarRoute(
+                            onOpenEntry = { backStack.open(EntryEditorKey(transactionId = it)) },
+                            onOpenLink = { link ->
+                                when (link) {
+                                    is CalendarLink.Payday -> backStack.open(PayScheduleEditorKey(link.scheduleId))
+                                    is CalendarLink.Loan -> backStack.open(LoanKey(link.loanId))
+                                    is CalendarLink.Baon -> backStack.open(BaonKey(link.baonId))
+                                }
+                            },
+                            onSearch = { backStack.open(SearchKey) },
+                            onOpenSettings = { backStack.open(SettingsKey) },
+                        )
                     }
                     entry<SettingsKey> { key ->
                         val reminders = rememberReminderSettings()

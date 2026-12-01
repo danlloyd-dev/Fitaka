@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -33,6 +34,8 @@ fun FitakaCard(
     section: Section? = null,
     onClick: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(16.dp),
+    /** A colour of the card's own, in place of the section's tint or the plain card colour (a group of loans). */
+    fill: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = FitakaTheme.colors
@@ -45,8 +48,8 @@ fun FitakaCard(
         modifier = modifier
             .padding(end = shadow, bottom = shadow)
             .then(if (interaction != null) Modifier.offset(x = push, y = push) else Modifier)
-            .sketchBox(shape, fill = section?.let(c::tint) ?: c.card, border = c.ink, shadow = c.shadow, shadowOffset = (shadow - push).coerceAtLeast(0.dp), glass = true)
-            .then(if (section != null) Modifier.tileShine(c.isDark) else Modifier)
+            .sketchBox(shape, fill = fill ?: section?.let(c::tint) ?: c.card, border = c.ink, shadow = c.shadow, shadowOffset = (shadow - push).coerceAtLeast(0.dp), glass = true)
+            .then(if (section != null || fill != null) Modifier.tileShine(c.isDark) else Modifier)
             .clip(shape)
             .then(
                 if (onClick != null && interaction != null) {

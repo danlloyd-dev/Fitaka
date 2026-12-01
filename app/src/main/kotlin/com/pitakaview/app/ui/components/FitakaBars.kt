@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.TextAutoSize
 import com.pitakaview.app.R
 import com.pitakaview.app.assistant.AssistantText
 import com.pitakaview.app.ui.icons.FitakaIcons
@@ -312,12 +314,16 @@ fun FitakaBottomBar(
                                 .size(item.icon.sizeFor(22.dp, more = 2.dp)),
                         )
                     }
-                    // Labels sit on the bar's own card colour, in full ink; the chosen one is bold.
+                    // Labels sit on the bar's own card colour, in full ink; the chosen one is bold. Seven tabs share a
+                    // phone's width since the Calendar tab (2026-12-01): a label too wide for its tab in the chosen font
+                    // ("Calendar" in Mali, or in bold) steps down until it fits, never below 10 sp, instead of being cut
+                    // (BottomBarFitTest).
                     Text(
                         item.label,
                         style = type.labelSmall.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal),
                         color = c.ink,
                         maxLines = 1,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = type.labelSmall.fontSize, stepSize = 0.25.sp),
                     )
                 }
             }

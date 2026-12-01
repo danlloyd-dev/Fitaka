@@ -13,6 +13,8 @@ import com.pitakaview.app.data.db.dao.BaonDao
 import com.pitakaview.app.data.db.dao.CategoryDao
 import com.pitakaview.app.data.db.dao.ImportBatchDao
 import com.pitakaview.app.data.db.dao.LoanDao
+import com.pitakaview.app.data.db.dao.LoanGroupDao
+import com.pitakaview.app.data.db.entity.LoanGroupEntity
 import com.pitakaview.app.data.db.dao.PayScheduleDao
 import com.pitakaview.app.data.db.dao.SavingsGoalDao
 import com.pitakaview.app.data.db.dao.TransactionDao
@@ -34,8 +36,12 @@ import kotlinx.coroutines.Dispatchers
  *    `secondDueDay` (loans paid twice a month). Added columns only: Room's automatic migration from 1.
  *  - 3 (2026-11-30): a new table `receipts` (pictures kept with an entry or a loan). A new table only:
  *    Room's automatic migration from 2; nothing already stored changes.
+ *  - 4 (2026-12-01): a new table `loan_groups` (the platform a loan is grouped under on Utang, with its card's
+ *    colour) and a plain column `loans.groupId`. Room's automatic migration from 3 is one ALTER TABLE ADD COLUMN
+ *    and one new table: no foreign key and no index on `loans`, either of which makes Room rebuild that table
+ *    (see LoanEntity.groupId). Every loan from before it is in no group.
  */
-const val FITAKA_DB_VERSION = 3
+const val FITAKA_DB_VERSION = 4
 
 /**
  * Room's fingerprint of version [FITAKA_DB_VERSION]'s layout, which Room writes into every Fitaka database
@@ -46,7 +52,10 @@ const val FITAKA_DB_VERSION = 3
  * and Room carries it forward through the migrations when the app opens it, as it does after an update.
  * StoredNamesTest holds each fingerprint to its schema file.
  */
-const val FITAKA_DB_IDENTITY = "bda4b7ad302c22cef982aafba4e57128"
+const val FITAKA_DB_IDENTITY = "131187e4a362e18e3904217f5dea6d33"
+
+/** Version 3's fingerprint: every database and backup made by 1.3.0 and 1.4.0 carries it. */
+const val FITAKA_DB_IDENTITY_V3 = "bda4b7ad302c22cef982aafba4e57128"
 
 /** Version 2's fingerprint: every database and backup made by 1.2.0 carries it. */
 const val FITAKA_DB_IDENTITY_V2 = "f811eca95fe795975cadfbfa8cc0e227"
@@ -55,7 +64,8 @@ const val FITAKA_DB_IDENTITY_V2 = "f811eca95fe795975cadfbfa8cc0e227"
 const val FITAKA_DB_IDENTITY_V1 = "dcffe3a34ad6eab4e0ceef41a2738b77"
 
 /** Each layout version this app can open, with its fingerprint. */
-val FITAKA_DB_IDENTITIES: Map<Int, String> = mapOf(1 to FITAKA_DB_IDENTITY_V1, 2 to FITAKA_DB_IDENTITY_V2, FITAKA_DB_VERSION to FITAKA_DB_IDENTITY)
+val FITAKA_DB_IDENTITIES: Map<Int, String> =
+    mapOf(1 to FITAKA_DB_IDENTITY_V1, 2 to FITAKA_DB_IDENTITY_V2, 3 to FITAKA_DB_IDENTITY_V3, FITAKA_DB_VERSION to FITAKA_DB_IDENTITY)
 
 /**
  * All data lives in this one on-device file. Schema versions are exported to app/schemas; every
@@ -72,11 +82,12 @@ val FITAKA_DB_IDENTITIES: Map<Int, String> = mapOf(1 to FITAKA_DB_IDENTITY_V1, 2
         ImportBatchEntity::class,
         TransactionEntity::class,
         ReceiptEntity::class,
+        LoanGroupEntity::class,
     ],
     version = FITAKA_DB_VERSION,
     exportSchema = true,
     // Worked out by Room from the two exported layouts (app/schemas) and checked against them when built.
-    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3)],
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4)],
 )
 @ColumnTypeConverters(Converters::class)
 abstract class FitakaDatabase : RoomDatabase() {
@@ -89,6 +100,7 @@ abstract class FitakaDatabase : RoomDatabase() {
     abstract fun importBatchDao(): ImportBatchDao
     abstract fun transactionDao(): TransactionDao
     abstract fun receiptDao(): ReceiptDao
+    abstract fun loanGroupDao(): LoanGroupDao
 
     companion object {
         const val FILE_NAME = "pitakaview.db"

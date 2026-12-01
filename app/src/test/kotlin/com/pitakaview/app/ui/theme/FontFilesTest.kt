@@ -1,5 +1,6 @@
 package com.pitakaview.app.ui.theme
 
+import androidx.compose.ui.text.font.FontFamily
 import com.pitakaview.app.domain.FontChoice
 import com.pitakaview.app.ui.settings.AboutText
 import org.junit.Assert.assertEquals
@@ -47,12 +48,17 @@ class FontFilesTest {
 
     @Test
     fun everyFontOfferedInSettingsHasItsOwnFiles() {
-        assertEquals(5, FontChoice.entries.size)
-        assertEquals("no two choices are the same font", 5, FontChoice.entries.map { it.family() }.distinct().size)
-        assertEquals("the default is the font the app had", FontChoice.SHANTELL, FontChoice.entries.first())
+        assertEquals(6, FontChoice.entries.size)
+        assertEquals("no two choices are the same font", 6, FontChoice.entries.map { it.family() }.distinct().size)
+        // Owner, 2026-12-01: "add a system font on font option. then make it as default". Until then the first
+        // choice and the default was Shantell Sans.
+        assertEquals("the default is the phone's own font", FontChoice.SYSTEM, FontChoice.entries.first())
+        assertEquals(FontFamily.Default, FontChoice.SYSTEM.family())
         assertEquals(ShantellSans, FontChoice.SHANTELL.family())
-        for (choice in FontChoice.entries) assertTrue("${choice.label} has files", files.values.any { it == choice.label })
-        assertEquals(files.values.toSet(), FontChoice.entries.map { it.label }.toSet())
+        // The five handwritten ones come with the app; the phone's own font is no file of the app's.
+        val handwritten = FontChoice.entries - FontChoice.SYSTEM
+        for (choice in handwritten) assertTrue("${choice.label} has files", files.values.any { it == choice.label })
+        assertEquals(files.values.toSet(), handwritten.map { it.label }.toSet())
     }
 
     /** Every licence asks for its notice to travel with the app, and the icons' asks to be told they were changed. */
@@ -68,7 +74,8 @@ class FontFilesTest {
         }
         val icons = File(licences, "Freehand-icons.txt").readText()
         for (part in listOf("streamlinehq.com", "CC BY 4.0", "creativecommons.org/licenses/by/4.0", "Changes made")) assertTrue(part, icons.contains(part))
-        for (choice in FontChoice.entries) assertTrue("About names ${choice.label}", AboutText.FONT.contains(choice.label))
+        // Every font the app carries is credited; the phone's own font (since 2026-12-01) is not the app's to credit.
+        for (choice in FontChoice.entries - FontChoice.SYSTEM) assertTrue("About names ${choice.label}", AboutText.FONT.contains(choice.label))
         assertTrue(AboutText.FONT.contains("SIL Open Font License 1.1"))
         for (part in listOf("Streamline Freehand", "streamlinehq.com", "CC BY 4.0", "redrawn")) assertTrue(part, AboutText.ICONS.contains(part))
     }

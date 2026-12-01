@@ -121,6 +121,8 @@ fun FitakaChip(
     modifier: Modifier = Modifier,
     /** The words are drawn in this font, not the app's: the font choices in Settings each show themselves. */
     fontFamily: FontFamily? = null,
+    /** One of a few (a radio button, the default), or one of several that can be on together (a checkbox: a filter). */
+    role: Role = Role.RadioButton,
 ) {
     val c = FitakaTheme.colors
     val shape = RoundedCornerShape(50)
@@ -139,7 +141,7 @@ fun FitakaChip(
             }
             .sketchBox(shape, fill = fill, border = c.ink, borderWidth = FitakaDimens.borderThin, gloss = if (selected) Gloss.Chip else null, glass = !selected)
             .clip(shape)
-            .selectable(selected = selected, interactionSource = interaction, indication = LocalIndication.current, role = Role.RadioButton, onClick = onClick)
+            .selectable(selected = selected, interactionSource = interaction, indication = LocalIndication.current, role = role, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {

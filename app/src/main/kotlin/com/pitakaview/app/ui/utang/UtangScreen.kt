@@ -17,6 +17,12 @@ import com.pitakaview.app.data.db.FitakaDatabase
 import com.pitakaview.app.data.db.dao.LoanWithPaid
 import com.pitakaview.app.data.db.dao.RecentTransaction
 import com.pitakaview.app.data.db.entity.LoanEntity
+import com.pitakaview.app.data.db.entity.LoanGroupEntity
+import com.pitakaview.app.data.repo.LedgerRepository
+import com.pitakaview.app.domain.GroupColor
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import com.pitakaview.app.di.LocalAppContainer
 import com.pitakaview.app.domain.LoanDirection
 import com.pitakaview.app.domain.LoanMath
@@ -64,16 +70,23 @@ data class UtangUi(
     val owedToMe: List<LoanRowUi> = emptyList(),
     val settled: List<LoanRowUi> = emptyList(),
     val loaded: Boolean = false,
+    /**
+     * The cards the two open lists are drawn as: [iOwe] and [owedToMe] with the loans of one platform under one
+     * group card (owner, 2026-12-01). Settled loans stay one by one.
+     */
+    val iOweItems: List<UtangItem> = iOwe.map { UtangItem.One(it) },
+    val owedToMeItems: List<UtangItem> = owedToMe.map { UtangItem.One(it) },
 ) {
     val isEmpty: Boolean get() = iOwe.isEmpty() && owedToMe.isEmpty() && settled.isEmpty()
 }
 
 object UtangUiBuilder {
-    fun build(loans: List<LoanWithPaid>, today: LocalDate): UtangUi {
+    fun build(loans: List<LoanWithPaid>, today: LocalDate, groups: List<LoanGroupEntity> = emptyList()): UtangUi {
         val (settled, open) = loans.partition { LoanMath.isSettled(it.loan, it.paidCentavos) }
         // Soonest due first; loans with no date after those, oldest first.
         val byDue = open.sortedWith(compareBy<LoanWithPaid> { LoanMath.nextDue(it.loan, it.paidCentavos)?.date ?: LocalDate.MAX }.thenBy { it.loan.id })
-        fun rows(direction: LoanDirection) = byDue.filter { it.loan.direction == direction }.map { row(it, today) }
+        fun loans(direction: LoanDirection) = byDue.filter { it.loan.direction == direction }
+        fun rows(direction: LoanDirection) = loans(direction).map { row(it, today) }
         fun left(direction: LoanDirection) = open.filter { it.loan.direction == direction }.sumOf { LoanMath.remaining(it.loan, it.paidCentavos) }
         return UtangUi(
             iOweCentavos = left(LoanDirection.I_OWE),
@@ -82,6 +95,8 @@ object UtangUiBuilder {
             owedToMe = rows(LoanDirection.OWED_TO_ME),
             settled = settled.sortedByDescending { it.loan.id }.map { row(it, today) },
             loaded = true,
+            iOweItems = LoanGroupBuilder.items(loans(LoanDirection.I_OWE), groups, today),
+            owedToMeItems = LoanGroupBuilder.items(loans(LoanDirection.OWED_TO_ME), groups, today),
         )
     }
 
@@ -131,21 +146,42 @@ object UtangUiBuilder {
     }
 }
 
-class UtangViewModel(db: FitakaDatabase, today: StateFlow<LocalDate>) : ViewModel() {
-    val ui: StateFlow<UtangUi> = combine(db.loanDao().observeAllWithPaid(), today) { loans, day -> UtangUiBuilder.build(loans, day) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UtangUi())
+class UtangViewModel(db: FitakaDatabase, today: StateFlow<LocalDate>, private val ledger: LedgerRepository? = null) : ViewModel() {
+    val ui: StateFlow<UtangUi> = combine(db.loanDao().observeAllWithPaid(), db.loanGroupDao().observeAll(), today) { loans, groups, day ->
+        UtangUiBuilder.build(loans, day, groups)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UtangUi())
+
+    /** The groups unfolded on screen: closed when Utang opens, kept while the owner looks at a loan and comes back. */
+    private val _open = MutableStateFlow<Set<Long>>(emptySet())
+    val open: StateFlow<Set<Long>> = _open
+
+    fun toggle(groupId: Long) = _open.update { if (groupId in it) it - groupId else it + groupId }
+
+    fun setColor(groupId: Long, color: GroupColor) {
+        viewModelScope.launch { ledger?.setGroupColor(groupId, color) }
+    }
 }
 
 @Composable
 fun UtangRoute(onAdd: () -> Unit, onOpen: (Long) -> Unit, onSearch: () -> Unit, onOpenSettings: () -> Unit) {
     val container = LocalAppContainer.current
-    val vm = viewModel { UtangViewModel(container.database, container.dayClock.today) }
+    val vm = viewModel { UtangViewModel(container.database, container.dayClock.today, container.ledger) }
     val ui by vm.ui.collectAsStateWithLifecycle()
-    UtangContent(ui, onAdd, onOpen, onSearch, onOpenSettings)
+    val open by vm.open.collectAsStateWithLifecycle()
+    UtangContent(ui, onAdd, onOpen, onSearch, onOpenSettings, openGroups = open, onToggleGroup = vm::toggle, onGroupColor = vm::setColor)
 }
 
 @Composable
-fun UtangContent(ui: UtangUi, onAdd: () -> Unit, onOpen: (Long) -> Unit, onSearch: () -> Unit, onOpenSettings: () -> Unit = {}) {
+fun UtangContent(
+    ui: UtangUi,
+    onAdd: () -> Unit,
+    onOpen: (Long) -> Unit,
+    onSearch: () -> Unit,
+    onOpenSettings: () -> Unit = {},
+    openGroups: Set<Long> = emptySet(),
+    onToggleGroup: (Long) -> Unit = {},
+    onGroupColor: (Long, GroupColor) -> Unit = { _, _ -> },
+) {
     val section = Section.UTANG
     FitakaScreen(
         title = section.label,
@@ -162,14 +198,28 @@ fun UtangContent(ui: UtangUi, onAdd: () -> Unit, onOpen: (Long) -> Unit, onSearc
                 FitakaCard(Modifier.fillMaxWidth()) { EmptyState("No loans", "Add money you borrowed or lent, and its payments are tracked here.", mascot = SleepyAlkansya) }
             }
         }
-        for ((title, rows) in listOf("You owe" to ui.iOwe, "Owed to you" to ui.owedToMe, "Settled" to ui.settled)) {
-            if (rows.isEmpty()) continue
+        val lists = listOf("You owe" to ui.iOweItems, "Owed to you" to ui.owedToMeItems, "Settled" to ui.settled.map { UtangItem.One(it) })
+        for ((title, cards) in lists) {
+            if (cards.isEmpty()) continue
             item(key = "title-$title") { SectionHeader(title) }
-            items(rows, key = { "loan-${it.id}" }) { loan ->
-                SectionItemCard(
-                    section, title = loan.who, amount = Peso.format(loan.leftCentavos), amountCaption = "left",
-                    lines = listOf(loan.status), fraction = loan.fraction, onClick = { onOpen(loan.id) },
-                )
+            // A group can be under both "You owe" and "Owed to you" (a platform it was lent through, too): keyed per list.
+            items(cards, key = { "$title-${it.key}" }) { card ->
+                when (card) {
+                    is UtangItem.One -> {
+                        val loan = card.loan
+                        SectionItemCard(
+                            section, title = loan.who, amount = Peso.format(loan.leftCentavos), amountCaption = "left",
+                            lines = listOf(loan.status), fraction = loan.fraction, onClick = { onOpen(loan.id) },
+                        )
+                    }
+                    is UtangItem.Group -> LoanGroupCard(
+                        card.group,
+                        expanded = card.group.id in openGroups,
+                        onToggle = { onToggleGroup(card.group.id) },
+                        onOpen = onOpen,
+                        onColor = { onGroupColor(card.group.id, it) },
+                    )
+                }
             }
         }
     }

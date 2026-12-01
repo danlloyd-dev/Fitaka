@@ -79,7 +79,7 @@ class FormProblemsFlowTest : FlowTestBase() {
         waitFor("No loans")
         tapButton("Add a loan")
         waitFor("From whom")
-        field(1).performTextInput("10000")
+        loanAmountBox().performTextInput("10000")
         scrollDownTo("Note")
         settle()
         assertFalse("the name is out of view to begin with", inView("From whom", "Add a loan"))

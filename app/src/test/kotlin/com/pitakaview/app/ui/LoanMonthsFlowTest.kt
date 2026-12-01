@@ -45,7 +45,7 @@ class LoanMonthsFlowTest : FlowTestBase() {
         tapButton("Add a loan")
         waitFor("How it is paid back")
         field(0).performTextInput("Pag-IBIG")
-        field(1).performTextInput("10000")
+        loanAmountBox().performTextInput("10000")
         chip("Every month").performClick()
         waitFor(MONTHS_LABEL)
         box(MONTHS_LABEL).performTextInput("3")

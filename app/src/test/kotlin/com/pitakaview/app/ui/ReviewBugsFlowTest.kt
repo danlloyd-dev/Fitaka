@@ -53,11 +53,11 @@ class ReviewBugsFlowTest : FlowTestBase() {
         tapButton("Add a loan")
         waitFor("How it is paid back")
         field(0).performTextInput("Tita Baby")
-        field(1).performTextInput("10000")
+        loanAmountBox().performTextInput("10000")
         chip("Cash").performClick()
         tapButton("Save")
         rule.waitUntil(10_000) { loans().size == 1 }
-        waitFor("Owed to you")
+        waitForCard("Tita Baby")
         assertEquals(1_000_000L, cashBalance())
 
         // It was 12,000, and it was yesterday.
@@ -65,7 +65,7 @@ class ReviewBugsFlowTest : FlowTestBase() {
         waitFor("Left to pay")
         tapButton("Edit loan")
         waitFor("Date of the loan")
-        field(1).performTextReplacement("12000")
+        loanAmountBox().performTextReplacement("12000")
         chip("Yesterday").performClick()
         tapButton("Save")
         rule.waitUntil(10_000) { loans().single().loan.principalCentavos == 1_200_000L }

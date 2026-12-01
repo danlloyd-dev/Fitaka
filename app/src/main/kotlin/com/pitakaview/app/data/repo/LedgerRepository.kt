@@ -4,7 +4,9 @@ import androidx.room3.withWriteTransaction
 import com.pitakaview.app.data.db.FitakaDatabase
 import com.pitakaview.app.data.db.entity.ImportBatchEntity
 import com.pitakaview.app.data.db.entity.LoanEntity
+import com.pitakaview.app.data.db.entity.LoanGroupEntity
 import com.pitakaview.app.data.db.entity.TransactionEntity
+import com.pitakaview.app.domain.GroupColor
 import com.pitakaview.app.domain.LedgerRules
 import com.pitakaview.app.domain.TxPurpose
 import com.pitakaview.app.domain.importing.ImportPlanner
@@ -57,12 +59,32 @@ class LedgerRepository(private val db: FitakaDatabase) {
         pictures
     }
 
-    /** Removes a loan with nothing logged for it. Returns its pictures' file names, as [delete] does. */
+    /**
+     * Removes a loan with nothing logged for it. Returns its pictures' file names, as [delete] does. A group it
+     * was the last loan of goes with it.
+     */
     suspend fun deleteLoan(loan: LoanEntity): List<String> = db.withWriteTransaction {
         val pictures = db.receiptDao().forLoan(loan.id).map { it.fileName }
         db.loanDao().delete(loan)
+        db.loanGroupDao().deleteEmpty()
         pictures
     }
+
+    /**
+     * The group named [name] for a loan being saved, inside the caller's write transaction: the one of that name
+     * already (whatever its capitals, spaces around it ignored), or a new one in the first colour no group wears
+     * yet. Null for a blank name: the loan is in no group.
+     */
+    private suspend fun groupIdFor(name: String, now: Instant): Long? {
+        val clean = name.trim()
+        if (clean.isEmpty()) return null
+        val groups = db.loanGroupDao()
+        groups.findByName(clean)?.let { return it.id }
+        return groups.insert(LoanGroupEntity(name = clean, color = GroupColor.next(groups.colorsInUse()).name, createdAt = now))
+    }
+
+    /** The colour a group's card wears on Utang. */
+    suspend fun setGroupColor(groupId: Long, color: GroupColor) = db.loanGroupDao().setColor(groupId, color.name)
 
     /**
      * Runs [change], inside the caller's write transaction, and refuses it (the transaction is rolled back)
@@ -174,9 +196,18 @@ class LedgerRepository(private val db: FitakaDatabase) {
      * Stores a new loan and, when [startRow] gives one, the entry for the money changing hands, as one
      * all-or-nothing step: a loan never ends up saved without the entry that moved the money.
      */
-    suspend fun addLoan(loan: LoanEntity, startRow: (loanId: Long) -> TransactionEntity?): Long =
+    /**
+     * Stores a new loan, its group ([platform]: a name, blank for none, null to leave [loan]'s as it is) and the entry
+     * [startRow] makes for the money that changed hands, as one all-or-nothing step.
+     */
+    suspend fun addLoan(
+        loan: LoanEntity,
+        platform: String? = null,
+        now: Instant = Instant.now(),
+        startRow: (loanId: Long) -> TransactionEntity?,
+    ): Long =
         db.withWriteTransaction {
-            val id = db.loanDao().insert(loan)
+            val id = db.loanDao().insert(if (platform == null) loan else loan.copy(groupId = groupIdFor(platform, now)))
             startRow(id)?.let { row ->
                 val problems = LedgerRules.validate(row, loan.direction)
                 require(problems.isEmpty()) { "Invalid ${row.purpose} row: $problems" }
@@ -196,9 +227,11 @@ class LedgerRepository(private val db: FitakaDatabase) {
      *
      * One extra read for an edit that leaves amount and day alone; two reads and a write for one that changes them.
      */
-    suspend fun updateLoan(loan: LoanEntity) = db.withWriteTransaction {
+    suspend fun updateLoan(loan: LoanEntity, platform: String? = null, now: Instant = Instant.now()) = db.withWriteTransaction {
         val before = requireNotNull(db.loanDao().get(loan.id)) { "No loan ${loan.id}" }
-        db.loanDao().update(loan)
+        // Its group ([platform]: a name, blank for none, null to keep [loan]'s); a group it was the last loan of goes.
+        db.loanDao().update(if (platform == null) loan else loan.copy(groupId = groupIdFor(platform, now)))
+        if (platform != null) db.loanGroupDao().deleteEmpty()
         if (before.principalCentavos != loan.principalCentavos || before.startDate != loan.startDate) {
             val start = transactions.firstForLoan(loan.id, TxPurpose.LOAN_START)
             if (start != null) {

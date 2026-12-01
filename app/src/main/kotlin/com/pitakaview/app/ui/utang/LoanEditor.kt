@@ -159,6 +159,14 @@ class LoanEditorViewModel(
     val paidAmount = TextFieldState()
     val note = TextFieldState()
 
+    /** The platform or lender the loan is grouped under on Utang ("GLoan"); blank for none. */
+    val platform = TextFieldState()
+
+    /** The groups there are, to pick from under the platform box. */
+    val groupNames: StateFlow<List<String>> = db.loanGroupDao().observeAll()
+        .map { groups -> groups.map { it.name } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     /** The loan's pictures (a contract, a schedule), and "Fill in from a screenshot". */
     val pictures = FormPictures(receiptStore, screenshots)
 
@@ -268,6 +276,7 @@ class LoanEditorViewModel(
                 paidCount.setTextAndPlaceCursorAtEnd(form.paidBeforeCountText)
                 paidAmount.setTextAndPlaceCursorAtEnd(form.paidBeforeAmountText)
                 note.setTextAndPlaceCursorAtEnd(form.note)
+                row.loan.groupId?.let { db.loanGroupDao().get(it) }?.let { platform.setTextAndPlaceCursorAtEnd(it.name) }
                 direction = form.direction
                 startDate = form.startDate
                 plan = form.plan
@@ -343,10 +352,11 @@ class LoanEditorViewModel(
         saving.launch(viewModelScope) {
             val current = existing
             val loan = LoanFormLogic.toEntity(form, current, now())
+            val group = platform.text.toString()
             val id = if (current == null) {
-                ledger.addLoan(loan) { id -> LoanFormLogic.startRow(form, id, now()) }
+                ledger.addLoan(loan, platform = group, now = now()) { id -> LoanFormLogic.startRow(form, id, now()) }
             } else {
-                ledger.updateLoan(loan)
+                ledger.updateLoan(loan, platform = group, now = now())
                 loan.id
             }
             pictures.draft.commit(ReceiptOwner.Loan(id))
@@ -446,6 +456,7 @@ fun LoanEditorRoute(loanId: Long?, onDone: () -> Unit, draft: LoanDraft? = null)
     }
     val canRead by container.assistant.ready.collectAsStateWithLifecycle(initialValue = false)
     val wallets by vm.wallets.collectAsStateWithLifecycle()
+    val groupNames by vm.groupNames.collectAsStateWithLifecycle()
     val remindersOn by container.settings.remindersOn.collectAsStateWithLifecycle(initialValue = true)
     LaunchedEffect(vm.done) { if (vm.done) onDone() }
     if (!vm.loaded) {
@@ -468,6 +479,8 @@ fun LoanEditorRoute(loanId: Long?, onDone: () -> Unit, draft: LoanDraft? = null)
         onRemind = vm::selectRemind,
         pictures = vm.pictures.ui(canRead),
         pictureActions = FormPicturesActions(onPicture = { vm.pictures.draft.add(it) }, onRemove = vm.pictures.draft::remove, onScreenshot = { vm.fillFromScreenshot(it) }),
+        platform = vm.platform,
+        groupNames = groupNames,
     )
 }
 
@@ -497,6 +510,10 @@ fun LoanEditorContent(
     months: TextFieldState = remember { TextFieldState() },
     pictures: FormPicturesUi = FormPicturesUi(),
     pictureActions: FormPicturesActions = FormPicturesActions.None,
+    /** The platform or lender the loan is grouped under ("GLoan"); blank for none. */
+    platform: TextFieldState = remember { TextFieldState() },
+    /** The groups there are, offered under the platform box. */
+    groupNames: List<String> = emptyList(),
 ) {
     val c = FitakaTheme.colors
     val type = MaterialTheme.typography
@@ -550,6 +567,27 @@ fun LoanEditorContent(
                 isError = LoanProblem.WHO in ui.problems,
                 supportingText = if (LoanProblem.WHO in ui.problems) "Say who the loan is with" else null,
             )
+        }
+        // Owner, 2026-12-01: "group the same platform utang", picked on each loan. A name typed again in other
+        // capitals is the same group; the groups there are can be picked with one tap.
+        item(key = "platform") {
+            Column {
+                FitakaTextField(
+                    state = platform, label = "Platform or group", placeholder = "e.g. GLoan (optional)",
+                    supportingText = "Loans with the same platform share one card on Utang.",
+                )
+                if (groupNames.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    val typed = platform.text.toString().trim()
+                    FlowRow(horizontalArrangement = chips, verticalArrangement = chips) {
+                        groupNames.forEach { name ->
+                            val picked = typed.equals(name, ignoreCase = true)
+                            // A second tap on the one picked takes the loan out of the group.
+                            FitakaChip(name, selected = picked, onClick = { platform.setTextAndPlaceCursorAtEnd(if (picked) "" else name) })
+                        }
+                    }
+                }
+            }
         }
         item(key = "amount") {
             FitakaTextField(

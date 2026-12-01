@@ -52,7 +52,8 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 theme = it[THEME].toEnumOr(ThemeId.MANGO),
                 darkMode = it[DARK_MODE].toEnumOr(DarkModePref.SYSTEM),
                 size = it[UI_SIZE].toEnumOr(UiSize.LARGE),
-                font = it[FONT].toEnumOr(FontChoice.SHANTELL),
+                // Until one is picked, the phone's own font (owner, 2026-12-01). A font picked before stays picked.
+                font = it[FONT].toEnumOr(FontChoice.SYSTEM),
                 style = it[UI_STYLE].toEnumOr(UiStyle.GLOSSY),
             )
         }

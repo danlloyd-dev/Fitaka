@@ -40,8 +40,9 @@ class SettingsRepositoryTest {
         first.setTheme(ThemeId.UBE)
         first.setDarkMode(DarkModePref.DARK)
         assertEquals(AppearanceSettings(ThemeId.UBE, DarkModePref.DARK), first.appearance.first())
-        // The size, the font and the style are kept the same way; until chosen they are Large, Shantell Sans and Glossy.
-        assertEquals(AppearanceSettings(ThemeId.UBE, DarkModePref.DARK, UiSize.LARGE, FontChoice.SHANTELL, UiStyle.GLOSSY), first.appearance.first())
+        // The size, the font and the style are kept the same way; until chosen they are Large, the phone's own font
+        // (Shantell Sans until 2026-12-01, when the owner made the system font the default) and Glossy.
+        assertEquals(AppearanceSettings(ThemeId.UBE, DarkModePref.DARK, UiSize.LARGE, FontChoice.SYSTEM, UiStyle.GLOSSY), first.appearance.first())
         first.setUiSize(UiSize.SMALL)
         first.setFont(FontChoice.ITIM)
         first.setUiStyle(UiStyle.SKETCH)

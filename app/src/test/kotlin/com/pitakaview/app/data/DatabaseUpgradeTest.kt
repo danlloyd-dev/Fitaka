@@ -1,6 +1,7 @@
 package com.pitakaview.app.data
 
 import com.pitakaview.app.data.db.FITAKA_DB_IDENTITY_V2
+import com.pitakaview.app.data.db.FITAKA_DB_IDENTITY_V3
 import androidx.room3.Room
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
@@ -127,6 +128,36 @@ class DatabaseUpgradeTest {
             assertEquals(FITAKA_DB_VERSION.toString(), c.text("PRAGMA user_version"))
             assertEquals(FITAKA_DB_IDENTITY, c.text("SELECT identity_hash FROM room_master_table WHERE id = 42"))
             assertEquals("ok", c.text("PRAGMA integrity_check"))
+        }
+    }
+
+    /**
+     * Version 3 (1.3.0 and 1.4.0, on the owner's phone): the loan, its payment and a picture kept with the loan all
+     * survive the upgrade to 4, and the loan is in no group. The picture is the point: had Room rebuilt `loans` (it
+     * does for a new index or foreign key on it), dropping the old table would have taken the loan's pictures with
+     * it (receipts are deleted with their loan) or stopped the upgrade (payments may not lose their loan).
+     */
+    @Test
+    fun aVersionThreeDatabaseKeepsEveryLoanPaymentAndPictureAndHasNoGroupsYet() = runBlocking {
+        val file = versionFile(3)
+        BundledSQLiteDriver().open(file.absolutePath).use { c ->
+            assertEquals(FITAKA_DB_IDENTITY_V3, c.text("SELECT identity_hash FROM room_master_table WHERE id = 42"))
+            c.run("INSERT INTO receipts (id, transactionId, loanId, fileName, addedAt) VALUES (1, NULL, 7, 'contract.jpg', 0)")
+        }
+        val db = open(file)
+        val loan = db.loanDao().observeWithPaid(7).first()!!
+        assertEquals("Tita Baby", loan.loan.counterparty)
+        assertEquals("from June", loan.loan.note)
+        assertEquals(100_000L, loan.paidCentavos)
+        assertNull("a loan from before groups is in none", loan.loan.groupId)
+        assertEquals(listOf("contract.jpg"), db.receiptDao().forLoan(7).map { it.fileName })
+        assertEquals(emptyList<Any>(), db.loanGroupDao().observeAll().first())
+        db.close()
+        BundledSQLiteDriver().open(file.absolutePath).use { c ->
+            assertEquals(FITAKA_DB_VERSION.toString(), c.text("PRAGMA user_version"))
+            assertEquals(FITAKA_DB_IDENTITY, c.text("SELECT identity_hash FROM room_master_table WHERE id = 42"))
+            assertEquals("ok", c.text("PRAGMA integrity_check"))
+            assertEquals("the payment still points at its loan", "7", c.text("SELECT loanId FROM transactions WHERE id = 1"))
         }
     }
 

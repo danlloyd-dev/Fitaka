@@ -8,6 +8,7 @@ import androidx.room3.Update
 import com.pitakaview.app.data.db.entity.BaonEntity
 import com.pitakaview.app.data.db.entity.ImportBatchEntity
 import com.pitakaview.app.data.db.entity.LoanEntity
+import com.pitakaview.app.data.db.entity.LoanGroupEntity
 import com.pitakaview.app.data.db.entity.PayScheduleEntity
 import com.pitakaview.app.data.db.entity.SavingsGoalEntity
 import com.pitakaview.app.domain.TxPurpose
@@ -173,6 +174,33 @@ interface LoanDao {
         """,
     )
     fun observeOpen(payment: TxPurpose = TxPurpose.LOAN_PAYMENT): Flow<List<LoanWithPaid>>
+}
+
+/** The platforms loans are grouped under. Written through LedgerRepository, which keeps no group without a loan. */
+@Dao
+interface LoanGroupDao {
+    @Insert
+    suspend fun insert(group: LoanGroupEntity): Long
+
+    @Query("SELECT * FROM loan_groups WHERE id = :id")
+    suspend fun get(id: Long): LoanGroupEntity?
+
+    /** The group of this name, whatever its capitals ([name] already trimmed). */
+    @Query("SELECT * FROM loan_groups WHERE name = :name COLLATE NOCASE LIMIT 1")
+    suspend fun findByName(name: String): LoanGroupEntity?
+
+    @Query("SELECT * FROM loan_groups ORDER BY name COLLATE NOCASE")
+    fun observeAll(): Flow<List<LoanGroupEntity>>
+
+    @Query("SELECT color FROM loan_groups")
+    suspend fun colorsInUse(): List<String>
+
+    @Query("UPDATE loan_groups SET color = :color WHERE id = :id")
+    suspend fun setColor(id: Long, color: String)
+
+    /** Removes every group no loan is in any more; how many went. */
+    @Query("DELETE FROM loan_groups WHERE id NOT IN (SELECT groupId FROM loans WHERE groupId IS NOT NULL)")
+    suspend fun deleteEmpty(): Int
 }
 
 @Dao

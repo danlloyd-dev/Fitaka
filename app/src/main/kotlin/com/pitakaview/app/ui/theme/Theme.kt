@@ -45,7 +45,7 @@ val FitakaShapes = Shapes(
 fun FitakaTheme(
     theme: ThemeId = ThemeId.MANGO,
     darkMode: DarkModePref = DarkModePref.SYSTEM,
-    font: FontChoice = FontChoice.SHANTELL,
+    font: FontChoice = FontChoice.SYSTEM,
     style: UiStyle = UiStyle.GLOSSY,
     size: UiSize = UiSize.LARGE,
     content: @Composable () -> Unit,

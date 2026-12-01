@@ -63,7 +63,7 @@ class UtangIponBaonFlowTest : FlowTestBase() {
         tapButton("Add a loan")
         waitFor("How it is paid back")
         field(0).performTextInput("Tita Baby")
-        field(1).performTextInput("10000")
+        loanAmountBox().performTextInput("10000")
 
         // Saving without saying where the money went is refused: a default must never leave a wallet wrong.
         tapButton("Save")
@@ -73,7 +73,7 @@ class UtangIponBaonFlowTest : FlowTestBase() {
         chip("Cash").performClick()
         tapButton("Save")
         rule.waitUntil(10_000) { loans().size == 1 }
-        waitFor("Owed to you") // back on the Utang tab
+        waitForCard("Tita Baby") // back on the Utang tab, the loan listed
         assertEquals("the borrowed money is in the wallet", 1_000_000L, cashBalance())
         assertTrue(shows("₱10,000.00"))
 

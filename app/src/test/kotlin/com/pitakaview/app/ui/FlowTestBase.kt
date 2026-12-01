@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
@@ -90,6 +91,13 @@ abstract class FlowTestBase {
 
     protected fun waitFor(text: String) = rule.waitUntil(10_000) { shows(text) }
 
+    /**
+     * Waits for exactly one tappable thing carrying [text] (a card in a list), not for words that may already be on
+     * screen before the database has answered: a tab's totals are drawn first, its list a moment later.
+     */
+    protected fun waitForCard(text: String) =
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText(text) and hasClickAction()).fetchSemanticsNodes().size == 1 }
+
     /** Taps the one clickable thing carrying exactly this text. */
     protected fun tapButton(text: String): SemanticsNodeInteraction = rule.onNode(hasText(text) and hasClickAction()).performClick()
 
@@ -97,6 +105,10 @@ abstract class FlowTestBase {
     protected fun field(index: Int): SemanticsNodeInteraction = rule.onAllNodes(hasSetTextAction())[index]
 
     protected fun back(): SemanticsNodeInteraction = rule.onNodeWithContentDescription("Back").performClick()
+
+    /** The loan form's amount box ("How much you borrowed"), found by its label: it is not the second box since the platform box came. */
+    protected fun loanAmountBox(): SemanticsNodeInteraction =
+        rule.onNode(hasSetTextAction() and hasContentDescription("How much you borrowed"))
 
     protected fun entries() = runBlocking { container.database.transactionDao().observeRecent(10).first() }
 

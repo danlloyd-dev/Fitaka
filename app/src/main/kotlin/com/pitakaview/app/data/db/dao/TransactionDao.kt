@@ -115,6 +115,15 @@ interface TransactionDao {
     )
     fun observeEntries(purpose: TxPurpose, start: LocalDate, end: LocalDate): Flow<List<RecentTransaction>>
 
+    /** Every row in a date range, of every kind, newest first: the Calendar tab's month (one query, on the date index). */
+    @Query(
+        """$ENTRY_ROWS
+        WHERE t.occurredOn BETWEEN :start AND :end
+        ORDER BY t.occurredOn DESC, t.id DESC
+        """,
+    )
+    fun observeEntriesBetween(start: LocalDate, end: LocalDate): Flow<List<RecentTransaction>>
+
     /**
      * Search across every entry, newest first: [pattern] (from SearchQuery.pattern) is matched against
      * the note, the category and the wallet names; [amountCentavos], when given, matches the amount exactly.

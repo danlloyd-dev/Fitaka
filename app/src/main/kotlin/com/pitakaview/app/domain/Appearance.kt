@@ -25,10 +25,14 @@ enum class UiSize(val label: String, val scale: Float) {
 }
 
 /**
- * The handwriting the app is set in. Each one draws the peso sign and ñ itself: of 39 handwritten fonts
- * checked, only seven do. Shantell Sans is the default.
+ * The font the app is set in: the phone's own, or one of five handwritten ones. Each handwritten one draws
+ * the peso sign and ñ itself (of 39 handwritten fonts checked, only seven do); the phone's own font draws
+ * whatever it lacks from the phone's other fonts. The phone's own font is the default (owner, 2026-12-01;
+ * Shantell Sans was until then).
  */
 enum class FontChoice(val label: String) {
+    /** The phone's own font (Roboto on most phones, the maker's on others): no font file of the app's. */
+    SYSTEM("System font"),
     SHANTELL("Shantell Sans"),
     MALI("Mali"),
     PANGOLIN("Pangolin"),
@@ -55,6 +59,6 @@ data class AppearanceSettings(
     val theme: ThemeId = ThemeId.MANGO,
     val darkMode: DarkModePref = DarkModePref.SYSTEM,
     val size: UiSize = UiSize.LARGE,
-    val font: FontChoice = FontChoice.SHANTELL,
+    val font: FontChoice = FontChoice.SYSTEM,
     val style: UiStyle = UiStyle.GLOSSY,
 )

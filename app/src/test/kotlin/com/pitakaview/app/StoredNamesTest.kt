@@ -1,6 +1,7 @@
 package com.pitakaview.app
 
 import com.pitakaview.app.data.db.FITAKA_DB_IDENTITY_V2
+import com.pitakaview.app.data.db.FITAKA_DB_IDENTITY_V3
 import android.content.Context
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.test.core.app.ApplicationProvider
@@ -75,8 +76,15 @@ class StoredNamesTest {
         val two = File("schemas/com.pitakaview.app.data.db.FitakaDatabase/2.json").readText()
         assertTrue(two.contains("\"identityHash\": \"$FITAKA_DB_IDENTITY_V2\""))
         val three = File("schemas/com.pitakaview.app.data.db.FitakaDatabase/3.json").readText()
-        assertTrue(three.contains("\"identityHash\": \"$FITAKA_DB_IDENTITY\""))
-        assertEquals(mapOf(1 to FITAKA_DB_IDENTITY_V1, 2 to FITAKA_DB_IDENTITY_V2, 3 to FITAKA_DB_IDENTITY), FITAKA_DB_IDENTITIES)
+        assertTrue(three.contains("\"identityHash\": \"$FITAKA_DB_IDENTITY_V3\""))
+        assertTrue("version 3's stays what 1.3.0 and 1.4.0 wrote", three.contains("\"identityHash\": \"bda4b7ad302c22cef982aafba4e57128\""))
+        // Version 4 (2026-12-01: loans grouped by platform) is the one Room now checks.
+        val four = File("schemas/com.pitakaview.app.data.db.FitakaDatabase/4.json").readText()
+        assertTrue(four.contains("\"identityHash\": \"$FITAKA_DB_IDENTITY\""))
+        assertEquals(
+            mapOf(1 to FITAKA_DB_IDENTITY_V1, 2 to FITAKA_DB_IDENTITY_V2, 3 to FITAKA_DB_IDENTITY_V3, 4 to FITAKA_DB_IDENTITY),
+            FITAKA_DB_IDENTITIES,
+        )
     }
 
     /** The theme, size, style, font, reminders and the app lock's switch. Under another name they all reset, and the lock turns off. */

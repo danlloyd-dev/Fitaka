@@ -94,7 +94,13 @@ class BottomBarDockedTest {
         with(rule.density) {
             // A tab's bounds start at its row of dabs; the line is the bar's top 2.5, 8.5 above that row.
             val lineY = (baon.top - 8.5.dp.toPx() + 1.25.dp.toPx()).roundToInt()
-            for (x in listOf(0, pixels.width / 2 - 1, pixels.width - 1)) {
+            // Both ends, and above the middle of every tab but the chosen one (Ipon), whose tile stands across the line
+            // on purpose (BottomBarTileTest). Until the seventh tab (2026-12-01) this read the bar's middle, which then
+            // fell between two tabs; with seven it is the middle of the chosen tab.
+            val aboveTabs = MainTabs.map { it.label }.filter { it != "Ipon" }
+                .map { rule.onNode(hasText(it)).fetchSemanticsNode().boundsInRoot.center.x.roundToInt() }
+            assertEquals(6, aboveTabs.size)
+            for (x in listOf(0) + aboveTabs + (pixels.width - 1)) {
                 assertTrue("ink at x=$x on the bar's top line", pixels[x, lineY].luminance() < 0.1f)
             }
         }

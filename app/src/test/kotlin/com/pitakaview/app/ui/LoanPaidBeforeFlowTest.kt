@@ -65,7 +65,7 @@ class LoanPaidBeforeFlowTest : FlowTestBase() {
         tapButton("Add a loan")
         waitFor("How it is paid back")
         field(0).performTextInput("Tita Baby")
-        field(1).performTextInput("10000")
+        loanAmountBox().performTextInput("10000")
         chip("No wallet").performClick()
         // No due date: what was paid before is said as an amount.
         box(PaidBeforeText.AMOUNT).performTextInput("4000")
