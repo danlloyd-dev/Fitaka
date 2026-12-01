@@ -61,7 +61,10 @@ class EntryEditorViewModel(
     private val receiptStore: Receipts? = null,
     screenshots: (() -> ScreenshotReader)? = null,
     private val now: () -> Instant = Instant::now,
+    /** Told the chat card's id once the entry it offered is saved. */
+    private val onOfferSaved: (String) -> Unit = {},
 ) : ViewModel() {
+    private val offerId = draft?.offerId
 
     val isEdit = transactionId != null
     val amount = TextFieldState()
@@ -273,6 +276,7 @@ class EntryEditorViewModel(
             }
             (tx.fromWalletId ?: tx.toWalletId)?.let { settings.setLastWalletId(it) }
             pictures.draft.commit(ReceiptOwner.Entry(id))
+            offerId?.let(onOfferSaved)
             done = true
             true
         }

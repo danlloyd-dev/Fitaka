@@ -357,6 +357,17 @@ class ScreensScreenshotTest {
         }
     }
 
+    /** About you, with Female picked: Fitaka calls the owner Madam (owner, 2026-11-30). */
+    @Test
+    fun settingsAboutYouKapeDark() = captureRoboImage("build/outputs/roborazzi/screen_settings_about_you_kape_dark.png") {
+        FitakaTheme(ThemeId.KAPE, DarkModePref.DARK) {
+            SettingsScreen(
+                AppearanceSettings(ThemeId.KAPE, DarkModePref.DARK), {}, {}, onBack = {},
+                ownerGender = com.pitakaview.app.data.prefs.OwnerGender.FEMALE,
+            )
+        }
+    }
+
     @Test
     fun settingsRemindersOnUbeDark() = captureRoboImage("build/outputs/roborazzi/screen_settings_reminders_on_ube_dark.png") {
         FitakaTheme(ThemeId.UBE, DarkModePref.DARK) {

@@ -269,7 +269,7 @@ private val SectionLines = mapOf(
 )
 
 /** The last step's extra tip when the owner turned the assistant on. */
-private const val ASSISTANT_TIP = "The assistant downloads on Wi-Fi. Then tap the piggy bank at the top of a page to ask it anything about your money."
+private const val ASSISTANT_TIP = "Add your free Cloudflare key in Settings, under Assistant. Then tap the piggy bank at the top of a page to ask it anything about your money."
 
 private val Tips = listOf(
     "Tap Add transaction on Home whenever you spend or receive money.",
@@ -418,7 +418,7 @@ fun OnboardingContent(
                 }
                 item(key = "assistant-cost") {
                     FitakaCard(Modifier.fillMaxWidth()) {
-                        Text(AssistantText.COST, style = type.bodyMedium, color = c.ink)
+                        Text(AssistantText.HOW, style = type.bodyMedium, color = c.ink)
                         Spacer(Modifier.height(4.dp))
                         Text(AssistantText.OPTIONAL, style = type.bodyMedium, color = c.inkMuted)
                     }

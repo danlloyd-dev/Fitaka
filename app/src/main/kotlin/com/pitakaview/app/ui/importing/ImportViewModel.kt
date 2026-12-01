@@ -1,6 +1,7 @@
 package com.pitakaview.app.ui.importing
 
 import com.pitakaview.app.assistant.AssistantText
+import com.pitakaview.app.assistant.CloudProblem
 import com.pitakaview.app.assistant.ImportSorter
 import com.pitakaview.app.assistant.LineToSort
 import android.util.Log
@@ -289,10 +290,14 @@ class ImportViewModel(
         sorting = true
         sortNote = null
         viewModelScope.launch {
+            var problem: String? = null
             val picks = try {
                 sort.sort(lines, expenseCategories, incomeCategories)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: CloudProblem) {
+                problem = e.message
+                emptyMap()
             } catch (e: Exception) {
                 Log.e("FitakaAssistant", "Sorting imported lines failed", e)
                 emptyMap()
@@ -303,7 +308,7 @@ class ImportViewModel(
             // A pick of the fallback category again is no change, and is not counted as sorted.
             val applied = picks.filter { (i, id) -> i in stillUnsorted && now?.candidates?.getOrNull(i)?.categoryId != id }
             changeLines { all -> all.mapIndexed { i, line -> applied[i]?.let { line.copy(categoryId = it) } ?: line } }
-            sortNote = AssistantText.sorted(applied.size)
+            sortNote = problem ?: AssistantText.sorted(applied.size)
             sorting = false
         }
     }

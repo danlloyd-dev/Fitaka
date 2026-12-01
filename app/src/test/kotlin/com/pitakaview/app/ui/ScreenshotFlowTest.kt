@@ -17,6 +17,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -25,9 +26,10 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.core.app.ActivityOptionsCompat
 import com.pitakaview.app.assistant.AssistantText
+import com.pitakaview.app.ui.assistant.ChatLine
 import com.pitakaview.app.assistant.BrainTurn
 import com.pitakaview.app.assistant.ScriptedBrain
-import com.pitakaview.app.assistant.modelOnPhone
+import com.pitakaview.app.assistant.onlineAssistantReady
 import com.pitakaview.app.domain.LoanPlan
 import com.pitakaview.app.receipts.ReceiptOwner
 import com.pitakaview.app.receipts.TestPictures
@@ -85,18 +87,16 @@ class ScreenshotFlowTest : FlowTestBase() {
     @Before
     fun standIns() {
         picked = File(tmp.root, "screenshot.png").apply { writeBytes(TestPictures.png(1080, 2400)) }
-        container.assistantBrain = brain
+        container.assistantCloudBrain = brain
     }
 
     @After
     fun clean() {
         container.assistantFiles.delete()
+        runBlocking { container.cloudKeys.clear() }
     }
 
-    private fun assistantReady() {
-        modelOnPhone(container.assistantFiles)
-        runBlocking { container.settings.setAssistantOn(true) }
-    }
+    private fun assistantReady() = container.onlineAssistantReady()
 
     private fun pictures() = rule.onAllNodesWithTag(PICTURE_TAG).fetchSemanticsNodes().size
     private fun scrollTo(text: String) = rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(text, substring = true))
@@ -145,12 +145,15 @@ class ScreenshotFlowTest : FlowTestBase() {
         start()
         rule.waitUntil(5_000) { rule.onAllNodesWithTag(ASSISTANT_BUTTON_TAG).fetchSemanticsNodes().size == 1 }
         rule.onNodeWithTag(ASSISTANT_BUTTON_TAG).performClick()
-        waitFor(AssistantText.READ_SCREENSHOT)
-        rule.onNode(hasText(AssistantText.READ_SCREENSHOT) and hasClickAction()).performClick()
+        rule.waitUntil(5_000) { rule.onAllNodesWithContentDescription(AssistantText.ATTACH).fetchSemanticsNodes().isNotEmpty() }
+        tapDescribed(AssistantText.ATTACH)
         waitFor(AssistantText.CHECK_AND_SAVE)
         assertTrue(shows("A loan from Kasama Lending of ₱19,053.24 to pay back, 12 payments of ₱1,587.77 a month, 6 already paid"))
         assertTrue("it says what the screen did not show", shows("Type how much you borrowed"))
-        assertEquals("the model was shown the smaller copy", 1, brain.images.size)
+        // The picked screenshot is 1080 x 2400, phone-tall: read in two overlapping parts, and the model is told so.
+        assertEquals(2, brain.shown.single().size)
+        assertTrue(brain.prompts.single().contains("comes in 2 parts"))
+        assertTrue("the owner's own categories are offered", brain.schemas.last().contains("\"Food\""))
 
         tapButton(AssistantText.CHECK_AND_SAVE)
         waitFor(MONTHS_LABEL)
@@ -173,6 +176,14 @@ class ScreenshotFlowTest : FlowTestBase() {
         assertEquals("six payments before Fitaka", 6 * 158_777L, loan.paidBeforeCentavos)
         assertEquals(1, runBlocking { container.receipts.of(ReceiptOwner.Loan(loan.id)) }.size)
         assertEquals(LoanPlan.MONTHLY, com.pitakaview.app.domain.LoanFormLogic.fromEntity(loan).plan)
+
+        // Back in the chat, the card says it was saved instead of offering it again (owner, 2026-11-30), and stays so.
+        waitFor(AssistantText.SAVED)
+        assertFalse(shows(AssistantText.CHECK_AND_SAVE))
+        rule.waitUntil(5_000) {
+            runBlocking { container.chatStore.load(container.chatStore.mostRecentId()!!) }!!.lines
+                .filterIsInstance<ChatLine.Helper>().flatMap { it.offers }.any { it.saved }
+        }
     }
 
     @Test

@@ -20,4 +20,6 @@ data class EntryDraft(
     val dateEpochDay: Long? = null,
     /** A picture waiting to be kept with the entry when it is saved (the screenshot it was read from). */
     val receiptFile: String? = null,
+    /** The chat card this draft came from, so the card can say it was saved. */
+    val offerId: String? = null,
 )

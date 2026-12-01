@@ -44,6 +44,23 @@ object FitakaIcons {
     val Check by lazy { strokeIcon("Check", "M5 12.5 L10 17.5 L19 7") }
     val ChevronRight by lazy { strokeIcon("ChevronRight", "M9 6 L15 12 L9 18") }
     val ChevronLeft by lazy { strokeIcon("ChevronLeft", "M15 6 L9 12 L15 18") }
+
+    /** A picture: a frame with a hill and the sun. */
+    val Picture by lazy {
+        strokeIcon("Picture", "M4 5.5 H20 V18.5 H4 Z", "M4 16 L9 11 L13 15 L15.5 12.5 L20 17", "M14 8.5 a1.6 1.6 0 1 0 3.2 0 a1.6 1.6 0 1 0 -3.2 0")
+    }
+
+    /** Past chats: a clock with an arrow going back round it. */
+    val History by lazy { strokeIcon("History", "M4.5 12 a7.5 7.5 0 1 0 2.2 -5.3", "M4 4.5 V8 H7.5", "M12 8 V12 L15 14") }
+
+    /** Attach: a paperclip. */
+    val Attach by lazy { strokeIcon("Attach", "M15.5 7 L8.6 13.9 a2 2 0 0 0 2.8 2.8 L18.2 9.9 a4 4 0 0 0 -5.7 -5.7 L5.6 11.1 a6 6 0 0 0 8.5 8.5 L19 14.7") }
+
+    /** Delete: a bin. */
+    val Trash by lazy { strokeIcon("Trash", "M4.5 7 H19.5", "M9.5 7 V4.5 H14.5 V7", "M6.5 7 L7.5 19.5 H16.5 L17.5 7", "M10.5 10.5 V16", "M13.5 10.5 V16") }
+
+    /** A new chat: a pen over a page. */
+    val NewChat by lazy { strokeIcon("NewChat", "M12 4.5 H6 a1.5 1.5 0 0 0 -1.5 1.5 V18 a1.5 1.5 0 0 0 1.5 1.5 H18 a1.5 1.5 0 0 0 1.5 -1.5 V12", "M17.5 3.5 L20.5 6.5 L12.5 14.5 L9 15 L9.5 11.5 Z") }
 }
 
 /** The icon that stands for each section. */

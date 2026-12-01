@@ -36,7 +36,16 @@ private const val GRID_HEIGHT = 170f
  * carry the meaning.
  */
 @Composable
-fun Alkansya(modifier: Modifier = Modifier, mood: AlkansyaMood = AlkansyaMood.HELLO, width: Dp = 120.dp) {
+fun Alkansya(
+    modifier: Modifier = Modifier,
+    mood: AlkansyaMood = AlkansyaMood.HELLO,
+    width: Dp = 120.dp,
+    /**
+     * Where the coin's centre is, in the drawing's grid (0 at the top, the slot at about 60; the body hides
+     * the coin below that): an animation moves it to drop the coin in. Null: where the [mood] puts it.
+     */
+    coinAt: Float? = null,
+) {
     val c = FitakaTheme.colors
     val body = c.primary
     // The snout and cheek: the body colour lightened, the same way in light and dark themes.
@@ -79,8 +88,8 @@ fun Alkansya(modifier: Modifier = Modifier, mood: AlkansyaMood = AlkansyaMood.HE
         }
 
         // The coin: above the slot when saying hello, halfway in when happy (the body then covers its lower half).
-        if (mood != AlkansyaMood.SLEEPY) {
-            val y = if (mood == AlkansyaMood.HAPPY) 42f else 22f
+        if (coinAt != null || mood != AlkansyaMood.SLEEPY) {
+            val y = coinAt ?: if (mood == AlkansyaMood.HAPPY) 42f else 22f
             oval(75f, y - 15f, 105f, y + 15f, c.card)
             drawCircle(on(c.card), radius = 7.5f * u, center = Offset(90f * u, y * u), style = thin)
         }

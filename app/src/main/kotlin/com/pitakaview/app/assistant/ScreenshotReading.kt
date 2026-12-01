@@ -18,6 +18,7 @@ import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import java.util.Locale
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /** A payment toward one of the owner's loans, read from a screenshot: it opens the payment form filled in. */
@@ -28,6 +29,10 @@ data class MoveDraft(
     val note: String = "",
     /** A picture waiting to be kept with the entry when it is saved (the screenshot it was read from). */
     val receiptFile: String? = null,
+    /** The owner's wallet the payment was made from, when the screen names it (GCash, MariBank...). */
+    val fromWalletId: Long? = null,
+    /** The chat card this draft came from, so the card can say it was saved. */
+    val offerId: String? = null,
 )
 
 /** A new loan read from a loan app's screen: it opens the loan form filled in, for the owner to check and save. */
@@ -49,15 +54,65 @@ data class LoanDraft(
     /** Installments already paid before the loan was added to Fitaka. */
     val paidCount: Int? = null,
     val receiptFile: String? = null,
+    /** The owner's wallet the borrowed money came into, when the screen names it. */
+    val walletId: Long? = null,
+    /** The chat card this draft came from, so the card can say it was saved. */
+    val offerId: String? = null,
 )
 
-/** Something the chat offers to open, filled in: a plain entry, a payment toward a loan, or a new loan. */
+/**
+ * Something the chat offers to open, filled in: a plain entry, a payment toward a loan, or a new loan. Saved with
+ * past chats, so a reopened chat can still open it.
+ */
+@Serializable
 sealed interface Offer {
     val summary: String
 
-    data class Entry(val draft: EntryDraft, override val summary: String) : Offer
-    data class Payment(val loanId: Long, val loanName: String, val draft: MoveDraft, override val summary: String) : Offer
-    data class Loan(val draft: LoanDraft, override val summary: String) : Offer
+    /** Opened, checked and saved by the owner: the card says so instead of offering it again. */
+    val saved: Boolean
+
+    @Serializable @SerialName("entry")
+    data class Entry(val draft: EntryDraft, override val summary: String, override val saved: Boolean = false) : Offer
+
+    @Serializable @SerialName("payment")
+    data class Payment(val loanId: Long, val loanName: String, val draft: MoveDraft, override val summary: String, override val saved: Boolean = false) : Offer
+
+    @Serializable @SerialName("loan")
+    data class Loan(val draft: LoanDraft, override val summary: String, override val saved: Boolean = false) : Offer
+}
+
+/** The id the chat gave this offer; its draft carries it into the form. */
+val Offer.offerId: String?
+    get() = when (this) {
+        is Offer.Entry -> draft.offerId
+        is Offer.Payment -> draft.offerId
+        is Offer.Loan -> draft.offerId
+    }
+
+/** This offer with [id], for the form it opens to say back when it was saved. */
+fun Offer.withId(id: String): Offer = when (this) {
+    is Offer.Entry -> copy(draft = draft.copy(offerId = id))
+    is Offer.Payment -> copy(draft = draft.copy(offerId = id))
+    is Offer.Loan -> copy(draft = draft.copy(offerId = id))
+}
+
+fun Offer.markedSaved(): Offer = when (this) {
+    is Offer.Entry -> copy(saved = true)
+    is Offer.Payment -> copy(saved = true)
+    is Offer.Loan -> copy(saved = true)
+}
+
+/**
+ * Forms opened from the chat's offers say here when they were saved (by the offer's id), so the chat, open underneath,
+ * marks its card saved (owner, 2026-11-30). Kept for the app's run, so a chat that looks later still sees it.
+ */
+class OfferResults {
+    private val ids = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+    val saved: kotlinx.coroutines.flow.StateFlow<Set<String>> get() = ids
+
+    fun saved(id: String) {
+        ids.value = ids.value + id
+    }
 }
 
 /** What a screenshot turned out to be. [notes] are said under it: what to check, or what did not add up. */
@@ -72,25 +127,45 @@ data class ScreenshotResult(val words: String, val offers: List<Offer>, val note
  */
 object ScreenshotPlans {
     const val SYSTEM = "You copy what a screenshot from a Philippine payment, bank, e-wallet or loan app shows. " +
+        "Read the whole screen, every part from top to bottom: amounts, dates, names, numbers and every row of a list. " +
         "Copy numbers and dates exactly as shown; leave out anything not on the screen. Answer only with the JSON asked for."
 
-    fun prompt(today: LocalDate): String =
-        "Today is $today. What does this screenshot show? kind: spending, income or transfer for one payment or receipt; " +
-            "loan_payment for a payment made toward a loan; loan for a loan's details or repayment schedule; not_money otherwise. " +
-            "Dates as YYYY-MM-DD. For a loan schedule, copy every payment row you can see, with its date, amount and whether it is paid."
+    /** [parts]: how many pieces the screenshot was cut into (Pictures.parts), top to bottom. */
+    fun prompt(today: LocalDate, parts: Int = 1): String = buildString {
+        append("Today is $today. ")
+        if (parts > 1) {
+            append("The screenshot comes in $parts parts, from top to bottom, that overlap a little: read them as one screen, ")
+            append("and list a row that shows in two parts only once. ")
+        }
+        append("What does it show? kind: spending, income or transfer for one payment or receipt (transfer only between the owner's own ")
+        append("wallets or banks); loan_payment for a payment made toward a loan; loan for a loan's details or repayment schedule; not_money otherwise. ")
+        append("category: of the owner's categories, the one that fits a spending or an income best. ")
+        append("app: the e-wallet or bank app the screen is from (GCash for GLoan and GGives, MariBank for MariLoan, Maya, SeaBank, or a bank's name). ")
+        append("from_account and to_account: the wallet, bank or account the money left, and the one it arrived at, as shown. ")
+        append("what: what it was for; who: the store, person or lender; reference: the reference or transaction number; fee: a fee shown apart from the amount. ")
+        append("Dates as YYYY-MM-DD. For a loan schedule, copy every payment row you can see, with its date, amount and whether it is paid.")
+    }
 
     private fun num() = JsonObject().apply { addProperty("type", "number") }
     private fun int() = JsonObject().apply { addProperty("type", "integer") }
     private fun str() = JsonObject().apply { addProperty("type", "string") }
 
-    /** The JSON the model's answer is held to. Only [kind] is required: a screen shows what it shows. */
-    val SCHEMA: String = JsonObject().apply {
+    /** The schema without the owner's categories (category is then free text). */
+    val SCHEMA: String get() = schema(emptyList())
+
+    /**
+     * The JSON the model's answer is held to. Only kind is required: a screen shows what it shows. [categories] are
+     * the owner's category names: the model picks one of them, so the entry's category box is filled in.
+     */
+    fun schema(categories: List<String>): String = JsonObject().apply {
         addProperty("type", "object")
         add(
             "properties",
             JsonObject().apply {
                 add("kind", str().apply { add("enum", JsonArray().apply { listOf("spending", "income", "transfer", "loan_payment", "loan", "not_money").forEach(::add) }) })
                 add("amount", num()); add("date", str()); add("what", str()); add("who", str()); add("app", str())
+                add("category", if (categories.isEmpty()) str() else str().apply { add("enum", JsonArray().apply { categories.forEach(::add) }) })
+                add("from_account", str()); add("to_account", str()); add("reference", str()); add("fee", num())
                 add("lender", str()); add("borrowed", num()); add("total_to_pay", num()); add("interest_and_fees", num())
                 add("installment", num()); add("installments", int()); add("installments_paid", int())
                 add("amount_paid", num()); add("remaining", num()); add("next_due_date", str()); add("start_date", str())
@@ -131,8 +206,8 @@ object ScreenshotPlans {
         val o = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull() ?: return ScreenshotResult(CANNOT_READ, emptyList())
         return when (o.text("kind")) {
             "spending", "income", "transfer" -> entry(o, today, wallets, expense, income, receiptFile)
-            "loan_payment" -> payment(o, today, openLoans, receiptFile)
-            "loan" -> loan(o, today, receiptFile)
+            "loan_payment" -> payment(o, today, openLoans, receiptFile, wallets)
+            "loan" -> loan(o, today, receiptFile, wallets)
             else -> ScreenshotResult(NOT_MONEY, emptyList())
         }
     }
@@ -146,31 +221,41 @@ object ScreenshotPlans {
         val amount = o.centavos("amount") ?: return ScreenshotResult(NO_AMOUNT, emptyList())
         val words = listOfNotNull(o.text("what"), o.text("who")).joinToString(" ").trim()
         val categories = if (kind == EntryKind.INCOME) income else expense
-        // The same word list imports use; Other when it knows none of the words.
+        // The model's pick among the owner's own categories; else the word list imports use (Other when it knows none).
+        val picked = o.text("category")?.let { name -> categories.firstOrNull { it.name.equals(name, ignoreCase = true) } }
         val category = if (kind == EntryKind.TRANSFER || categories.isEmpty()) null else
-            categories.firstOrNull { it.id == ImportPlanner.guessCategory(words, categories) }
-        val wallet = o.text("app")?.let { WalletNames.best(it, wallets) }
+            picked ?: categories.firstOrNull { it.id == ImportPlanner.guessCategory(words, categories) }
+        // Where the money left and arrived, as the screen names them; the app the screen is from stands in for the
+        // owner's side when an account is not named (GCash for a GCash receipt).
+        val app = o.text("app")
+        val from = if (kind == EntryKind.INCOME) null else (o.text("from_account") ?: app)?.let { WalletNames.best(it, wallets) }
+        val to = when (kind) {
+            EntryKind.INCOME -> (o.text("to_account") ?: app)?.let { WalletNames.best(it, wallets) }
+            EntryKind.TRANSFER -> o.text("to_account")?.let { WalletNames.best(it, wallets) }?.takeIf { it.id != from?.id }
+            else -> null
+        }
         val date = o.date("date")?.takeIf { it <= today } ?: today
         val draft = EntryDraft(
             kind = kind, amountCentavos = amount, categoryId = category?.id,
-            fromWalletId = if (kind == EntryKind.INCOME) null else wallet?.id,
-            toWalletId = if (kind == EntryKind.INCOME) wallet?.id else null,
-            note = words.take(120), dateEpochDay = date.takeIf { it != today }?.toEpochDay(), receiptFile = receiptFile,
+            fromWalletId = from?.id, toWalletId = to?.id,
+            note = note(words, o), dateEpochDay = date.takeIf { it != today }?.toEpochDay(), receiptFile = receiptFile,
         )
-        val summary = EntryDraftText.describe(draft, category?.name, wallet?.name, null, today)
+        val shownWallet = if (kind == EntryKind.INCOME) to else from
+        val summary = EntryDraftText.describe(draft, category?.name, shownWallet?.name, to?.name.takeIf { kind == EntryKind.TRANSFER }, today)
         return ScreenshotResult(READ, listOf(Offer.Entry(draft, summary)), listOf(CHECK))
     }
 
-    private fun payment(o: JsonObject, today: LocalDate, openLoans: List<LoanWithPaid>, receiptFile: String?): ScreenshotResult {
+    private fun payment(o: JsonObject, today: LocalDate, openLoans: List<LoanWithPaid>, receiptFile: String?, wallets: List<WalletEntity>): ScreenshotResult {
         val amount = o.centavos("amount") ?: return ScreenshotResult(NO_AMOUNT, emptyList())
         val date = o.date("date")?.takeIf { it <= today } ?: today
-        val names = listOfNotNull(o.text("lender"), o.text("who"), o.text("what"), o.text("app"))
+        val names = listOfNotNull(o.text("lender"), o.text("who"), o.text("what"), o.text("to_account"), o.text("app"))
         val iOwe = openLoans.filter { it.loan.direction == LoanDirection.I_OWE }
         // The loan whose name the screen mentions; else, with one loan only, that one; else the owner picks.
         val matched = iOwe.filter { row -> names.any { n -> row.loan.counterparty.contains(n, ignoreCase = true) || n.contains(row.loan.counterparty, ignoreCase = true) } }
         val choices = matched.ifEmpty { iOwe }.take(MAX_CHOICES)
         if (choices.isEmpty()) return ScreenshotResult("This looks like a loan payment of ${Peso.format(amount)}, but you have no open loans to put it toward.", emptyList())
-        val draft = MoveDraft(amount, date.takeIf { it != today }?.toEpochDay(), o.text("what").orEmpty().take(120), receiptFile)
+        val wallet = (o.text("from_account") ?: o.text("app"))?.let { WalletNames.best(it, wallets) }
+        val draft = MoveDraft(amount, date.takeIf { it != today }?.toEpochDay(), note(o.text("what").orEmpty(), o), receiptFile, fromWalletId = wallet?.id)
         val offers = choices.map { Offer.Payment(it.loan.id, it.loan.counterparty, draft, "a payment of ${Peso.format(amount)} toward ${it.loan.counterparty}") }
         val words = if (choices.size == 1) READ else
             "This looks like a loan payment of ${Peso.format(amount)}. Which loan is it for?"
@@ -181,7 +266,7 @@ object ScreenshotPlans {
      * A loan's details or schedule. Fitaka works out the plan from whatever the screen gave, in this order of trust:
      * the schedule's rows (dates and amounts as listed), then the screen's own totals and counts.
      */
-    fun loan(o: JsonObject, today: LocalDate, receiptFile: String?): ScreenshotResult {
+    fun loan(o: JsonObject, today: LocalDate, receiptFile: String?, wallets: List<WalletEntity> = emptyList()): ScreenshotResult {
         val rows = o.rows()
         val notes = mutableListOf<String>()
         val count = o.int("installments")
@@ -246,6 +331,7 @@ object ScreenshotPlans {
             installmentCentavos = installment.takeIf { plan == LoanPlan.MONTHLY || plan == LoanPlan.TWICE_A_MONTH },
             payments = payments, firstDueEpochDay = first?.toEpochDay(), startEpochDay = start?.takeIf { it <= today }?.toEpochDay(),
             firstDay = firstDay, secondDay = secondDay, paidCount = paid.takeIf { it > 0 }, receiptFile = receiptFile,
+            walletId = (o.text("to_account") ?: o.text("app"))?.let { WalletNames.best(it, wallets) }?.id,
         )
         val summary = buildString {
             append("a loan from ${who.ifBlank { "a lender" }}")
@@ -260,6 +346,13 @@ object ScreenshotPlans {
     }
 
     private fun Int?.orZero() = (this ?: 0).toLong()
+
+    /** The note: what it was for, then the reference number and a separate fee when the screen shows them. */
+    private fun note(words: String, o: JsonObject): String = listOfNotNull(
+        words.trim().takeIf { it.isNotEmpty() },
+        o.text("reference")?.let { "Ref. $it" },
+        o.centavos("fee")?.let { "fee ${Peso.format(it)}" },
+    ).joinToString(", ").take(120)
 
     /** [steps] payment days before [from], twice a month on [early] and [late] (the late one 31 = the month's last day). */
     private fun stepBack(from: LocalDate, steps: Int, early: Int, late: Int): LocalDate {
@@ -306,7 +399,7 @@ object ScreenshotPlans {
         val date = r.date("date") ?: return@mapNotNull null
         val amount = r.field("amount")?.let { centavos(it) } ?: return@mapNotNull null
         Row(date, amount, r.get("paid")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean)
-    }
+    }.groupBy { it.date to it.amountCentavos }.map { (_, same) -> same.firstOrNull { it.paid != null } ?: same.first() }
 
     /** ₱100,000,000.00: nothing on a phone screen in this app is more; a bigger number is a misreading. */
     private const val MAX_CENTAVOS = 10_000_000_000L

@@ -25,6 +25,18 @@ import kotlinx.coroutines.flow.map
 import java.io.IOException
 import java.time.Instant
 
+/** Where the assistant thinks: online (Cloudflare Workers AI, the owner's own free key), or on this phone. */
+enum class AssistantEngine { ONLINE, PHONE }
+
+/**
+ * The owner's gender, for how Fitaka and the assistant call them (owner, 2026-11-30): "Bossing" for a man, "Madam" for a
+ * woman, and no title until it is set.
+ */
+enum class OwnerGender(val title: String?) { UNSET(null), MALE("Bossing"), FEMALE("Madam") }
+
+/** The language of the assistant's answers: the owner's own (as they write), or always English, or always Tagalog. */
+enum class AssistantLanguage { AS_I_WRITE, ENGLISH, TAGALOG }
+
 /** One look for reminders: when it ran, and whether the app did it by itself in the background. */
 data class ReminderCheck(val at: Instant, val inBackground: Boolean)
 
@@ -126,6 +138,32 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     }
 
     /**
+     * Where the assistant thinks: online with Cloudflare (the owner's pick on 2026-11-30, so the default), or on
+     * this phone with the downloaded model. An unknown stored word reads as the default.
+     */
+    val assistantEngine: Flow<AssistantEngine> =
+        prefs.map { p -> AssistantEngine.entries.firstOrNull { it.name == p[ASSISTANT_ENGINE] } ?: AssistantEngine.ONLINE }.distinctUntilChanged()
+
+    suspend fun setAssistantEngine(engine: AssistantEngine) {
+        store.edit { it[ASSISTANT_ENGINE] = engine.name }
+    }
+
+    val ownerGender: Flow<OwnerGender> =
+        prefs.map { p -> OwnerGender.entries.firstOrNull { it.name == p[OWNER_GENDER] } ?: OwnerGender.UNSET }.distinctUntilChanged()
+
+    suspend fun setOwnerGender(gender: OwnerGender) {
+        store.edit { it[OWNER_GENDER] = gender.name }
+    }
+
+    /** The language of the assistant's answers (owner, 2026-11-30: "Tagalog or English, so the user can change it"). */
+    val assistantLanguage: Flow<AssistantLanguage> =
+        prefs.map { p -> AssistantLanguage.entries.firstOrNull { it.name == p[ASSISTANT_LANGUAGE] } ?: AssistantLanguage.AS_I_WRITE }.distinctUntilChanged()
+
+    suspend fun setAssistantLanguage(language: AssistantLanguage) {
+        store.edit { it[ASSISTANT_LANGUAGE] = language.name }
+    }
+
+    /**
      * True from the moment a restore broke off after the database was closed until the owner has been
      * told. The app has to restart in between, so this is the only thing that survives to say what happened.
      */
@@ -199,6 +237,9 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         internal val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         internal val LOCK_ON = booleanPreferencesKey("lock_on")
         internal val ASSISTANT_ON = booleanPreferencesKey("assistant_on")
+        internal val ASSISTANT_ENGINE = stringPreferencesKey("assistant_engine")
+        internal val ASSISTANT_LANGUAGE = stringPreferencesKey("assistant_language")
+        internal val OWNER_GENDER = stringPreferencesKey("owner_gender")
         internal val THEME = stringPreferencesKey("theme")
         internal val DARK_MODE = stringPreferencesKey("dark_mode")
         internal val UI_SIZE = stringPreferencesKey("ui_size")

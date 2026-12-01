@@ -23,7 +23,11 @@ import com.pitakaview.app.data.db.entity.WalletEntity
 import com.pitakaview.app.domain.DarkModePref
 import com.pitakaview.app.domain.ThemeId
 import com.pitakaview.app.domain.WalletType
+import com.pitakaview.app.assistant.AssistantText
+import com.pitakaview.app.data.prefs.AssistantEngine
 import com.pitakaview.app.ui.assistant.AssistantCard
+import com.pitakaview.app.ui.assistant.ChatHistoryContent
+import com.pitakaview.app.ui.assistant.ChatSummary
 import com.pitakaview.app.ui.assistant.AssistantContent
 import com.pitakaview.app.ui.assistant.AssistantSettingsUi
 import com.pitakaview.app.ui.assistant.ChatLine
@@ -77,9 +81,11 @@ class AssistantScreenshotTest {
     }
 
     @Composable
-    private fun Chat(model: ModelState, lines: List<ChatLine>, thinking: Boolean = false) = AssistantContent(
+    private fun Chat(model: ModelState, lines: List<ChatLine>, thinking: Boolean = false, ownerTitle: String? = null) = AssistantContent(
         model = model, tips = tips, lines = lines, thinking = thinking, answeredOnce = lines.isNotEmpty(), hasRoom = true,
         input = TextFieldState(), onSend = {}, onSuggestion = {}, onDownload = {}, onOpenOffer = {}, onBack = {},
+        subtitle = AssistantText.SUBTITLE_ONLINE, onHistory = {}, onNewChat = if (lines.isEmpty()) null else ({}),
+        ownerTitle = ownerTitle,
     )
 
     @Test fun chatMangoLight() = shot("chat_mango_light") { FitakaTheme(ThemeId.MANGO, DarkModePref.LIGHT) { Chat(ModelState.Ready, chat) } }
@@ -87,6 +93,38 @@ class AssistantScreenshotTest {
     @Test fun chatKapeDark() = shot("chat_kape_dark") { FitakaTheme(ThemeId.KAPE, DarkModePref.DARK) { Chat(ModelState.Ready, chat.take(4)) } }
 
     @Test fun readyWithSuggestions() = shot("ready_ube_light") { FitakaTheme(ThemeId.UBE, DarkModePref.LIGHT) { Chat(ModelState.Ready, emptyList()) } }
+
+    /** Pennington greets the owner by title once their gender is set (owner, 2026-11-30). */
+    @Test fun readyGreetsMadam() = shot("ready_madam_ube_light") {
+        FitakaTheme(ThemeId.UBE, DarkModePref.LIGHT) { Chat(ModelState.Ready, emptyList(), ownerTitle = "Madam") }
+    }
+
+    /** A card whose form was checked and saved says so where its button was (owner, 2026-11-30). */
+    @Test
+    @Config(qualifiers = "w390dp-h1100dp-hdpi")
+    fun savedCard() = shot("saved_card_mango_light") {
+        FitakaTheme(ThemeId.MANGO, DarkModePref.LIGHT) {
+            Chat(
+                ModelState.Ready,
+                listOf(
+                    ChatLine.Owner(AssistantText.SCREENSHOT),
+                    ChatLine.Helper(
+                        com.pitakaview.app.assistant.ScreenshotPlans.READ,
+                        offers = listOf(
+                            Offer.Loan(com.pitakaview.app.assistant.LoanDraft(who = "Kasama Lending"), "a loan from Kasama Lending: 12 monthly payments of ₱1,587.77", saved = true),
+                        ),
+                        notes = listOf(com.pitakaview.app.assistant.ScreenshotPlans.CHECK),
+                    ),
+                    ChatLine.Owner(AssistantText.SCREENSHOT),
+                    ChatLine.Helper(
+                        com.pitakaview.app.assistant.ScreenshotPlans.READ,
+                        offers = listOf(Offer.Entry(EntryDraft(amountCentavos = 100_000), "spending of ₱1,000.00 on Transfers from GCash, today")),
+                    ),
+                ),
+                ownerTitle = "Bossing",
+            )
+        }
+    }
 
     @Test fun thinkingFirstTime() = shot("thinking_mango_light") {
         FitakaTheme(ThemeId.MANGO, DarkModePref.LIGHT) {
@@ -106,22 +144,85 @@ class AssistantScreenshotTest {
             CompositionLocalProvider(LocalOpenAssistant provides {}) {
                 HomeContent(
                     HomeState(wallets = listOf(WalletWithBalance(WalletEntity(id = 1, name = "Cash", type = WalletType.CASH, createdAt = Instant.EPOCH), 85_000))),
-                    LocalDate.of(2026, 11, 30), "Magandang umaga!", {}, {}, {},
+                    LocalDate.of(2026, 11, 30), com.pitakaview.app.ui.home.greetingFor(java.time.LocalTime.of(8, 0), "Bossing"), {}, {}, {},
                 )
             }
         }
     }
 
     @Test
-    @Config(qualifiers = "w390dp-h1400dp-hdpi")
-    fun settingsCardStates() = shot("settings_cards_mango_light") {
+    @Config(qualifiers = "w390dp-h2400dp-hdpi")
+    fun settingsCardOnline() = shot("settings_cards_online_mango_light") {
         FitakaTheme(ThemeId.MANGO, DarkModePref.LIGHT) {
             Column(Modifier.fillMaxWidth().background(FitakaTheme.colors.background).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 AssistantCard(AssistantSettingsUi(on = false), {}, {}, {})
-                AssistantCard(AssistantSettingsUi(on = true, model = ModelState.Downloading(900_000_000, 3_659_530_240)), {}, {}, {})
-                AssistantCard(AssistantSettingsUi(on = true, model = ModelState.Ready), {}, {}, {})
-                AssistantCard(AssistantSettingsUi(on = true, model = ModelState.Failed("The download stopped. Try again.")), {}, {}, {})
+                // Online without a key: how to get one, and the two boxes.
+                AssistantCard(AssistantSettingsUi(on = true, engine = AssistantEngine.ONLINE), {}, {}, {})
+                // Online with a key saved and checked; the phone model from before is still there to remove.
+                AssistantCard(
+                    AssistantSettingsUi(on = true, engine = AssistantEngine.ONLINE, phoneModel = ModelState.Ready, keyAccountEnd = "9f3c", keyNote = AssistantText.KEY_WORKS),
+                    {}, {}, {},
+                )
             }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h2600dp-hdpi")
+    fun settingsCardPhone() = shot("settings_cards_phone_mango_light") {
+        FitakaTheme(ThemeId.MANGO, DarkModePref.LIGHT) {
+            Column(Modifier.fillMaxWidth().background(FitakaTheme.colors.background).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                AssistantCard(AssistantSettingsUi(on = true, engine = AssistantEngine.PHONE, phoneModel = ModelState.Downloading(900_000_000, 3_659_530_240)), {}, {}, {})
+                AssistantCard(AssistantSettingsUi(on = true, engine = AssistantEngine.PHONE, phoneModel = ModelState.Ready), {}, {}, {})
+                AssistantCard(AssistantSettingsUi(on = true, engine = AssistantEngine.PHONE, phoneModel = ModelState.Failed("The download stopped. Try again.")), {}, {}, {})
+            }
+        }
+    }
+
+    /** The answer cards as the model really writes (Markdown, as on the owner's phone; made-up amounts). */
+    @Test
+    @Config(qualifiers = "w390dp-h1500dp-hdpi")
+    fun answerCards() = shot("answer_cards_kape_dark") {
+        FitakaTheme(ThemeId.KAPE, DarkModePref.DARK) {
+            Chat(
+                ModelState.Ready,
+                listOf(
+                    ChatLine.Owner("Magkano laman ng wallets ko?"),
+                    ChatLine.Helper("Ang total ng lahat ng wallets mo ay ₱2,450.00. Heto ang breakdown:\n\n* **Cash:** ₱1,200.00\n* **MariBank:** ₱1,000.00\n* **GCash:** ₱250.00"),
+                    ChatLine.Owner("pwede ba akong umutang ulit?"),
+                    ChatLine.Helper(
+                        "Kaya pa, pero maliit lang: hanggang **₱1,800.00** a month ang kasya.\n1. Unahin ang bayad sa Kasama Lending.\n2. Bawasan ang Food, ₱3,100.00 a month.",
+                    ),
+                    ChatLine.Owner(AssistantText.SCREENSHOT),
+                    ChatLine.Helper(
+                        com.pitakaview.app.assistant.ScreenshotPlans.READ,
+                        offers = listOf(Offer.Entry(EntryDraft(amountCentavos = 100_000), "spending of ₱1,000.00 on Transfers from GCash, today (Send money Juan, Ref. 5012 345)")),
+                        notes = listOf(com.pitakaview.app.assistant.ScreenshotPlans.CHECK),
+                    ),
+                    ChatLine.Helper("You have ₱2,450.00 in all: Cash ₱1,200.00, MariBank ₱1,000.00, GCash ₱250.00.", ownWords = true),
+                ),
+            )
+        }
+    }
+
+    @Test fun pastChats() = shot("past_chats_mango_light") {
+        FitakaTheme(ThemeId.MANGO, DarkModePref.LIGHT) {
+            val zone = java.time.ZoneId.of("Asia/Manila")
+            ChatHistoryContent(
+                chats = listOf(
+                    ChatSummary(3, "Magkano laman ng wallets ko?", Instant.parse("2026-11-30T13:41:00Z"), "You have ₱17,999.50 in all: Cash ₱3,249.50, GCash ₱14,750.00."),
+                    ChatSummary(2, "Screenshot", Instant.parse("2026-11-29T00:02:00Z"), "Here is what I read from your screenshot."),
+                    ChatSummary(1, "How much did I spend this month?", Instant.parse("2026-11-28T07:15:00Z"), "You spent ₱1,400.50 this month, ₱900.50 more than October by this day."),
+                ),
+                onBack = {}, onOpen = {}, onDelete = {}, onDeleteAll = {},
+                today = LocalDate.of(2026, 11, 30), zone = zone,
+            )
+        }
+    }
+
+    @Test fun noPastChats() = shot("past_chats_empty_mango_light") {
+        FitakaTheme(ThemeId.MANGO, DarkModePref.LIGHT) {
+            ChatHistoryContent(chats = emptyList(), onBack = {}, onOpen = {}, onDelete = {}, onDeleteAll = {})
         }
     }
 

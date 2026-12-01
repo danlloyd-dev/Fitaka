@@ -106,6 +106,7 @@ fun EntryEditorRoute(
         EntryEditorViewModel(
             container.database, container.ledger, container.settings, container.dayClock.today.value, transactionId, startKind, payScheduleId, baonId, draft,
             receiptStore = container.receipts, screenshots = { container.assistant.screenshotReader() },
+            onOfferSaved = container.offerResults::saved,
         )
     }
     val wallets by vm.wallets.collectAsStateWithLifecycle()

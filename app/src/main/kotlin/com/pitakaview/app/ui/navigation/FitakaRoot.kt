@@ -1,16 +1,21 @@
 package com.pitakaview.app.ui.navigation
 
 import com.pitakaview.app.assistant.Offer
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import com.pitakaview.app.data.prefs.OwnerGender
 import com.pitakaview.app.assistant.MoveDraft
 import com.pitakaview.app.assistant.LoanDraft
 import com.pitakaview.app.assistant.EntryDraft
 import com.pitakaview.app.ui.assistant.AssistantRoute
+import com.pitakaview.app.ui.assistant.ChatHistoryRoute
 import com.pitakaview.app.ui.assistant.rememberAssistantSettings
 import com.pitakaview.app.ui.components.LocalOpenAssistant
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
@@ -121,7 +126,9 @@ import kotlinx.serialization.Serializable
 /** A new entry of [purpose] for the loan, goal or baon [linkId]. Existing ones open through [EntryEditorKey]. */
 @Serializable data class MoveEditorKey(val purpose: TxPurpose, val linkId: Long, val draft: MoveDraft? = null) : NavKey
 @Serializable data object SearchKey : NavKey
-@Serializable data object AssistantKey : NavKey
+/** The assistant: [chatId] a past chat to carry on, or null for a new one. */
+@Serializable data class AssistantKey(val chatId: Long? = null) : NavKey
+@Serializable data object AssistantHistoryKey : NavKey
 @Serializable data object SummaryKey : NavKey
 @Serializable data class PayScheduleEditorKey(val scheduleId: Long? = null) : NavKey
 @Serializable data object WalletsKey : NavKey
@@ -174,16 +181,16 @@ private val pop: ContentTransform =
         (slideOutHorizontally(tween(FitakaMotion.MEDIUM, easing = FitakaMotion.Exit)) { it / 3 } +
             fadeOut(tween(FitakaMotion.SHORT)))
 
-// Tabs are peers, so they fade through instead of sliding.
-private val fadeThrough: ContentTransform =
-    (fadeIn(tween(FitakaMotion.MEDIUM - 60, delayMillis = 60, easing = FitakaMotion.Emphasized)) +
-        // The screen coming in grows the last little bit, so a tab change has a direction: towards you.
-        scaleIn(tween(FitakaMotion.MEDIUM - 60, delayMillis = 60, easing = FitakaMotion.Emphasized), initialScale = 0.97f)) togetherWith
-        fadeOut(tween(FitakaMotion.SHORT - 50))
-
-private val tabMetadata = NavDisplay.transitionSpec { fadeThrough } +
-    NavDisplay.popTransitionSpec { fadeThrough } +
-    NavDisplay.predictivePopTransitionSpec { _ -> fadeThrough }
+/**
+ * Tabs slide the way the bottom bar goes (owner, 2026-11-30): to a tab on the right, the new page comes in from the
+ * right and the old one leaves to the left; to a tab on the left, the other way. Home is the leftmost tab, so going
+ * back to it (by its tab or the back gesture, a pop) always comes in from the left.
+ */
+private fun tabSlide(towardRight: Boolean): ContentTransform {
+    val spec = tween<IntOffset>(FitakaMotion.MEDIUM, easing = FitakaMotion.Emphasized)
+    val side = if (towardRight) 1 else -1
+    return slideInHorizontally(spec) { it * side } togetherWith slideOutHorizontally(spec) { -it * side }
+}
 
 @Composable
 fun FitakaRoot(
@@ -214,12 +221,20 @@ fun FitakaRoot(
     }
     // The assistant's button in every main page's header, only while the owner has it switched on.
     val assistantOn by container.assistant.on.collectAsStateWithLifecycle(initialValue = false)
-    val openAssistant: (() -> Unit)? = if (assistantOn) ({ backStack.open(AssistantKey) }) else null
+    val openAssistant: (() -> Unit)? = if (assistantOn) ({ backStack.open(AssistantKey()) }) else null
     val haze = rememberHazeState()
     val density = LocalDensity.current
     var barHeight by remember { mutableStateOf(0.dp) }
     val currentTab = backStack.lastOrNull()?.tabIndex()
     var lastTab by remember { mutableIntStateOf(0) }
+    // Which way the last tab change went, set as the tab is tapped and read by the slide (a push of a tab reads
+    // the arriving page's slide, which cannot know where it came from by itself).
+    val tabTowardRight = remember { mutableStateOf(true) }
+    val tabMetadata = remember {
+        NavDisplay.transitionSpec { tabSlide(tabTowardRight.value) } +
+            NavDisplay.popTransitionSpec { tabSlide(towardRight = false) } +
+            NavDisplay.predictivePopTransitionSpec { _ -> tabSlide(towardRight = false) }
+    }
     if (currentTab != null) lastTab = currentTab
 
     // A tapped reminder: go where it points, starting again from Home so Back behaves as it always does.
@@ -272,6 +287,8 @@ fun FitakaRoot(
                     }
                     entry<AssistantKey> { key ->
                         AssistantRoute(
+                            chatId = key.chatId,
+                            onHistory = { backStack.open(AssistantHistoryKey) },
                             onBack = { backStack.close(key) },
                             onOpenOffer = { offer ->
                                 when (offer) {
@@ -279,6 +296,16 @@ fun FitakaRoot(
                                     is Offer.Payment -> backStack.open(MoveEditorKey(TxPurpose.LOAN_PAYMENT, offer.loanId, offer.draft))
                                     is Offer.Loan -> backStack.open(LoanEditorKey(draft = offer.draft))
                                 }
+                            },
+                        )
+                    }
+                    entry<AssistantHistoryKey> { key ->
+                        ChatHistoryRoute(
+                            onBack = { backStack.close(key) },
+                            // The chat opens in place of the past chats and the chat they were opened from.
+                            onOpen = { id ->
+                                backStack.removeAll { it is AssistantHistoryKey || it is AssistantKey }
+                                backStack.open(AssistantKey(id))
                             },
                         )
                     }
@@ -388,6 +415,8 @@ fun FitakaRoot(
                         val lock = rememberLockSettings()
                         val update = rememberUpdateControls()
                         val assistant = rememberAssistantSettings()
+                        val ownerGender by container.settings.ownerGender.collectAsStateWithLifecycle(initialValue = OwnerGender.UNSET)
+                        val scope = rememberCoroutineScope()
                         SettingsScreen(
                             appearance, onThemeChange, onDarkModeChange,
                             onBack = { backStack.close(key) },
@@ -414,6 +443,12 @@ fun FitakaRoot(
                             onAssistantChange = assistant.onChange,
                             onAssistantDownload = assistant.onDownload,
                             onAssistantRemove = assistant.onRemove,
+                            onAssistantEngine = assistant.onEngine,
+                            onAssistantSaveKey = assistant.onSaveKey,
+                            onAssistantRemoveKey = assistant.onRemoveKey,
+                            onAssistantLanguage = assistant.onLanguage,
+                            ownerGender = ownerGender,
+                            onOwnerGenderChange = { g -> scope.launch { container.settings.setOwnerGender(g) } },
                         )
                     }
                     entry<EntryEditorKey> { key ->
@@ -459,7 +494,10 @@ fun FitakaRoot(
                     FitakaBottomBar(
                         items = MainTabs,
                         selectedIndex = currentTab ?: lastTab,
-                        onSelect = { backStack.goToTab(it) },
+                        onSelect = { index ->
+                            tabTowardRight.value = index > (currentTab ?: lastTab)
+                            backStack.goToTab(index)
+                        },
                         modifier = Modifier.onSizeChanged { barHeight = with(density) { it.height.toDp() } },
                     )
                 }

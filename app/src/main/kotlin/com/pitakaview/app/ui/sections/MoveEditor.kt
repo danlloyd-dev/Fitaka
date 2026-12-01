@@ -125,7 +125,10 @@ class MoveEditorViewModel(
     private val receiptStore: Receipts? = null,
     screenshots: (() -> ScreenshotReader)? = null,
     private val now: () -> Instant = Instant::now,
+    /** Told the chat card's id once the payment it offered is saved. */
+    private val onOfferSaved: (String) -> Unit = {},
 ) : ViewModel() {
+    private val offerId = draft?.offerId
 
     val isEdit = transactionId != null
     val amount = TextFieldState()
@@ -261,6 +264,7 @@ class MoveEditorViewModel(
                     d.amountCentavos?.let { amount.setTextAndPlaceCursorAtEnd(EntryFormLogic.plainAmount(it)) }
                     d.dateEpochDay?.let { date = LocalDate.ofEpochDay(it) }
                     if (d.note.isNotBlank()) note.setTextAndPlaceCursorAtEnd(d.note)
+                    d.fromWalletId?.let { walletId = it }
                     pictures.draft.addStaged(d.receiptFile)
                 }
             }
@@ -296,6 +300,7 @@ class MoveEditorViewModel(
             }
             form.walletId?.let { settings.setLastWalletId(it) }
             pictures.draft.commit(ReceiptOwner.Entry(id))
+            offerId?.let(onOfferSaved)
             done = true
             true
         }
@@ -362,6 +367,7 @@ fun MoveEditorRoute(transactionId: Long?, purpose: TxPurpose?, linkId: Long?, on
         MoveEditorViewModel(
             container.database, container.ledger, container.settings, container.dayClock.today.value, transactionId, purpose, linkId,
             draft = draft, receiptStore = container.receipts, screenshots = { container.assistant.screenshotReader() },
+            onOfferSaved = container.offerResults::saved,
         )
     }
     val canRead by container.assistant.ready.collectAsStateWithLifecycle(initialValue = false)

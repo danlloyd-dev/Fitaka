@@ -9,7 +9,14 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import com.pitakaview.app.assistant.Assistant
 import com.pitakaview.app.assistant.Brain
+import com.pitakaview.app.assistant.CloudKey
+import com.pitakaview.app.assistant.CloudKeyStore
+import com.pitakaview.app.assistant.CloudPost
+import com.pitakaview.app.assistant.CloudflareBrain
 import com.pitakaview.app.assistant.FinanceTools
+import com.pitakaview.app.assistant.HttpsCloudPost
+import com.pitakaview.app.assistant.KeystoreSecrets
+import com.pitakaview.app.assistant.Secrets
 import com.pitakaview.app.assistant.HuggingFaceModelSource
 import com.pitakaview.app.assistant.LiteRtBrain
 import com.pitakaview.app.assistant.ModelDownloads
@@ -108,12 +115,39 @@ class AppContainer(context: Context) {
             brain = value
         }
     var assistantToday: () -> LocalDate = { dayClock.today.value }
+
+    /**
+     * The online assistant: Cloudflare Workers AI on the owner's own free key. The key is kept in no-backup storage
+     * with its token sealed by the phone's keystore ([cloudSecrets], which tests replace before first use).
+     */
+    var cloudSecrets: Secrets = KeystoreSecrets()
+    val cloudKeys: CloudKeyStore by lazy { CloudKeyStore(File(appContext.noBackupFilesDir, "assistant-cloud-key.json"), cloudSecrets) }
+    var cloudPost: CloudPost = HttpsCloudPost()
+    private var cloud: Brain? = null
+    var assistantCloudBrain: Brain
+        get() = cloud ?: CloudflareBrain(key = { cloudKeys.load() }, http = cloudPost).also { cloud = it }
+        set(value) {
+            cloud = value
+        }
+    var checkCloudKey: suspend (CloudKey) -> Unit = { key -> CloudflareBrain(key = { key }, http = cloudPost).check() }
+
     val assistant: Assistant by lazy {
         Assistant(
-            settings, assistantFiles, downloads = { modelDownloads }, brain = { assistantBrain },
+            settings, assistantFiles, downloads = { modelDownloads },
+            phoneBrain = { assistantBrain }, cloudBrain = { assistantCloudBrain },
+            cloudKeys = cloudKeys, checkKey = { checkCloudKey(it) },
             tools = FinanceTools(database, today = { assistantToday() }), today = { assistantToday() },
-            screenshots = { ScreenshotReader({ assistantBrain }, database, today = { assistantToday() }) },
+            // The brain the owner chose (online or on the phone), looked up for each screenshot.
+            screenshots = { ScreenshotReader({ assistant.brain }, database, today = { assistantToday() }) },
         )
+    }
+
+    /** Forms opened from the chat's offers say here when they were saved, for the chat to mark its card. */
+    val offerResults = com.pitakaview.app.assistant.OfferResults()
+
+    /** Past assistant chats: on this phone only (no-backup storage), until the owner deletes them. */
+    val chatStore: com.pitakaview.app.ui.assistant.ChatStore by lazy {
+        com.pitakaview.app.ui.assistant.ChatStore(File(appContext.noBackupFilesDir, "chats"))
     }
 
     /** Pictures kept with entries and loans (app storage, in no backup: the owner's choice). */

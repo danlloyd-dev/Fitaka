@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import com.pitakaview.app.assistant.ScreenshotResult
 import com.pitakaview.app.assistant.ScreenshotReader
 import com.pitakaview.app.assistant.BrainMissingException
+import com.pitakaview.app.assistant.CloudProblem
 import com.pitakaview.app.assistant.AssistantText
 import androidx.compose.foundation.lazy.LazyListScope
 import android.content.Context
@@ -283,7 +284,7 @@ class FormPictures(private val store: Receipts?, private val reader: (() -> Scre
                 note = ReceiptsDraft.NOT_A_PICTURE
                 return
             }
-            val result = read().read(staged)
+            val result = read().read(staged, original = bytes)
             if (use(result)) {
                 draft.addStaged(staged.path)
                 note = result.notes.joinToString(" ")
@@ -293,6 +294,8 @@ class FormPictures(private val store: Receipts?, private val reader: (() -> Scre
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: CloudProblem) {
+            note = e.message
         } catch (e: BrainMissingException) {
             note = AssistantText.NOT_READY
         } catch (e: Exception) {

@@ -1,6 +1,6 @@
 package com.pitakaview.app.ui
 
-import com.pitakaview.app.assistant.modelOnPhone
+import com.pitakaview.app.assistant.onlineAssistantReady
 import com.pitakaview.app.assistant.ScriptedBrain
 import com.pitakaview.app.assistant.BrainTurn
 import com.pitakaview.app.assistant.AssistantText
@@ -776,11 +776,10 @@ class ImportFlowTest : FlowTestBase() {
      */
     @Test
     fun theAssistantSortsOnlyTheLinesTheWordListCouldNotPlace() {
-        modelOnPhone(container.assistantFiles)
         try {
-            runBlocking { container.settings.setAssistantOn(true) }
+            container.onlineAssistantReady()
             var asked = ""
-            container.assistantBrain = ScriptedBrain { _, _ -> BrainTurn("") }.apply {
+            container.assistantCloudBrain = ScriptedBrain { _, _ -> BrainTurn("") }.apply {
                 jsonAnswer = { prompt, _ ->
                     asked = prompt
                     """{"picks":[{"line":1,"category":"Transport"}]}"""
@@ -808,7 +807,7 @@ class ImportFlowTest : FlowTestBase() {
             assertEquals("Transport", entries().first { it.amountCentavos == 18_000L }.categoryName)
             assertEquals("Food", entries().first { it.amountCentavos == 25_000L }.categoryName)
         } finally {
-            container.assistantFiles.delete()
+            runBlocking { container.cloudKeys.clear() }
         }
     }
 }

@@ -130,6 +130,10 @@ class FinanceToolsTest {
         assertEquals("draft_entry", json["name"].asString)
         assertEquals(listOf("kind", "amount"), json["parameters"].asJsonObject["required"].asJsonArray.map { it.asString })
         assertEquals("number", json["parameters"].asJsonObject["properties"].asJsonObject["amount"].asJsonObject["type"].asString)
-        assertEquals(10, tools.specs.size)
+        // Ten, plus budget_check and loan_check (owner, 2026-11-30: budget and new-loan advice), each with a name the model can call.
+        assertEquals(12, tools.specs.size)
+        assertEquals(tools.specs.size, tools.specs.map { it.name }.toSet().size)
+        val loan = com.google.gson.JsonParser.parseString(tools.specs.single { it.name == FinanceTools.LOAN_CHECK }.openApiJson()).asJsonObject
+        assertEquals("integer", loan["parameters"].asJsonObject["properties"].asJsonObject["months"].asJsonObject["type"].asString)
     }
 }

@@ -1,5 +1,6 @@
 package com.pitakaview.app.ui.home
 
+import com.pitakaview.app.data.prefs.OwnerGender
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
@@ -83,9 +84,10 @@ fun HomeRoute(
     // A restore that broke off restarts the app, which lands here: this is where the owner is told.
     val restoreFailed by container.settings.restoreFailed.collectAsStateWithLifecycle(initialValue = false)
     val scope = rememberCoroutineScope()
+    val gender by container.settings.ownerGender.collectAsStateWithLifecycle(initialValue = OwnerGender.UNSET)
     val update = rememberUpdateControls()
     HomeContent(
-        state, today, greetingFor(LocalTime.now()), onOpenSection, onAddTransaction, onOpenSettings, onOpenEntry, onOpenWallets, onOpenBackup, onSearch, onOpenSummary,
+        state, today, greetingFor(LocalTime.now(), gender.title), onOpenSection, onAddTransaction, onOpenSettings, onOpenEntry, onOpenWallets, onOpenBackup, onSearch, onOpenSummary,
         restoreFailed = restoreFailed,
         onRestoreNoticeSeen = { scope.launch { container.settings.setRestoreFailed(false) } },
         update = if (update.banner != null) update.ui else null,
@@ -95,10 +97,14 @@ fun HomeRoute(
     )
 }
 
-fun greetingFor(time: LocalTime): String = when (time.hour) {
-    in 5..11 -> "Magandang umaga!"
-    in 12..17 -> "Magandang hapon!"
-    else -> "Magandang gabi!"
+/** "Magandang gabi!", or with the owner's title when they set their gender: "Magandang gabi, Bossing!". */
+fun greetingFor(time: LocalTime, title: String? = null): String {
+    val words = when (time.hour) {
+        in 5..11 -> "Magandang umaga"
+        in 12..17 -> "Magandang hapon"
+        else -> "Magandang gabi"
+    }
+    return if (title == null) "$words!" else "$words, $title!"
 }
 
 private val shortDate = DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH)

@@ -1,5 +1,7 @@
 package com.pitakaview.app.ui.components
 
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -260,7 +262,15 @@ fun FitakaBottomBar(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(index) }),
+                        // No press highlight (owner, 2026-11-30: a dark flash on the bar when switching pages):
+                        // the chosen tab's tile popping up already says which one was picked.
+                        .selectable(
+                            selected = selected,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = { onSelect(index) },
+                        ),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {

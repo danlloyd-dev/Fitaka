@@ -136,7 +136,10 @@ class LoanEditorViewModel(
     private val receiptStore: Receipts? = null,
     screenshots: (() -> ScreenshotReader)? = null,
     private val now: () -> Instant = Instant::now,
+    /** Told the chat card's id once the loan it offered is saved. */
+    private val onOfferSaved: (String) -> Unit = {},
 ) : ViewModel() {
+    private val offerId = draft?.offerId
     val isEdit = loanId != null
     val who = TextFieldState()
     val amount = TextFieldState()
@@ -347,6 +350,7 @@ class LoanEditorViewModel(
                 loan.id
             }
             pictures.draft.commit(ReceiptOwner.Loan(id))
+            offerId?.let(onOfferSaved)
             done = true
             true
         }
@@ -384,6 +388,7 @@ class LoanEditorViewModel(
         d.firstDueEpochDay?.let { dueDate = LocalDate.ofEpochDay(it) }
         d.startEpochDay?.let { startDate = LocalDate.ofEpochDay(it) }
         d.paidCount?.let { paidCount.setTextAndPlaceCursorAtEnd(it.toString()) }
+        d.walletId?.let { walletId = it }
         val t = d.totalCentavos
         val e = d.installmentCentavos
         if (d.plan.inInstallments && t != null && e != null) months.setTextAndPlaceCursorAtEnd(LoanInstallments.months(t, e, d.plan).toString())
@@ -436,6 +441,7 @@ fun LoanEditorRoute(loanId: Long?, onDone: () -> Unit, draft: LoanDraft? = null)
         LoanEditorViewModel(
             container.database, container.ledger, container.dayClock.today.value, loanId,
             draft = draft, receiptStore = container.receipts, screenshots = { container.assistant.screenshotReader() },
+            onOfferSaved = container.offerResults::saved,
         )
     }
     val canRead by container.assistant.ready.collectAsStateWithLifecycle(initialValue = false)

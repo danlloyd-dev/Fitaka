@@ -3,6 +3,8 @@ package com.pitakaview.app
 import com.pitakaview.app.assistant.Brain
 import com.pitakaview.app.assistant.BrainChat
 import com.pitakaview.app.assistant.BrainMissingException
+import com.pitakaview.app.assistant.CloudPost
+import com.pitakaview.app.assistant.Secrets
 import com.pitakaview.app.assistant.DownloadState
 import com.pitakaview.app.assistant.ModelDownloads
 import com.pitakaview.app.assistant.ToolSpec
@@ -27,7 +29,19 @@ class TestFitakaApp : FitakaApp() {
         container.updateSchedule = NoSchedule
         container.modelDownloads = NoModelDownloads
         container.assistantBrain = NoBrain
+        // Android's keystore is not there under Robolectric, and tests never reach Cloudflare.
+        container.cloudSecrets = TestSecrets
+        container.cloudPost = NoCloudflare
     }
+
+    /** Seals by turning the bytes around and scrambling them: not secure, but the token never shows as it is. */
+    object TestSecrets : Secrets {
+        override fun seal(plain: ByteArray): ByteArray = plain.reversedArray().map { (it.toInt() xor 0x5A).toByte() }.toByteArray()
+        override fun open(sealed: ByteArray): ByteArray = sealed.map { (it.toInt() xor 0x5A).toByte() }.toByteArray().reversedArray()
+    }
+
+    /** Cloudflare, as a test sees it unless it says otherwise: out of reach. */
+    val NoCloudflare = CloudPost { _, _, _ -> throw IOException("tests have no internet") }
 
     /** The assistant's download, as a test sees it unless it says otherwise: nothing lined up, and never started. */
     object NoModelDownloads : ModelDownloads {
@@ -38,9 +52,9 @@ class TestFitakaApp : FitakaApp() {
 
     /** The model, as a test sees it unless it puts in a scripted one: not on the phone. */
     object NoBrain : Brain {
-        override suspend fun chat(system: String, tools: List<ToolSpec>): BrainChat = throw BrainMissingException()
+        override suspend fun chat(system: String, tools: List<ToolSpec>, history: List<com.pitakaview.app.assistant.ChatTurn>): BrainChat = throw BrainMissingException()
         override suspend fun json(system: String, prompt: String, schemaJson: String): String = throw BrainMissingException()
-        override suspend fun readImage(system: String, image: ByteArray, prompt: String, schemaJson: String): String = throw BrainMissingException()
+        override suspend fun readImage(system: String, images: List<ByteArray>, prompt: String, schemaJson: String): String = throw BrainMissingException()
     }
 
     /** GitHub, as a test sees it unless it says otherwise: out of reach. */

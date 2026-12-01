@@ -30,6 +30,7 @@ import kotlinx.coroutines.withTimeout
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import com.pitakaview.app.assistant.AssistantText
+import com.pitakaview.app.data.prefs.AssistantEngine
 import com.pitakaview.app.assistant.FakeModelDownloads
 import com.pitakaview.app.ui.components.ASSISTANT_BUTTON_TAG
 import org.junit.Assert.assertEquals
@@ -109,7 +110,7 @@ class MainActivityStartTest {
             // The assistant is offered, and left off unless the owner picks it.
             waitFor("A helper, if you like")
             assertTrue(shows("Step 3 of 4"))
-            assertTrue(shows(AssistantText.COST))
+            assertTrue(shows(AssistantText.HOW))
             tap("Next")
             waitFor("You are ready.")
             tap("Open my wallet")
@@ -153,7 +154,9 @@ class MainActivityStartTest {
             tap("Open my wallet")
             waitFor("Your whole wallet")
             assertTrue(runBlocking { container.settings.assistantOn.first() })
-            assertEquals("its download is lined up", 1, downloads.starts)
+            // Online is the default (the owner's pick, 2026-11-30): turning it on downloads nothing; Settings asks for the key.
+            assertEquals("nothing is downloaded", 0, downloads.starts)
+            assertEquals(AssistantEngine.ONLINE, runBlocking { container.settings.assistantEngine.first() })
             rule.waitUntil(5_000) { rule.onAllNodesWithTag(ASSISTANT_BUTTON_TAG).fetchSemanticsNodes().size == 1 }
         }
     }

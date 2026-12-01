@@ -9,17 +9,22 @@ import com.google.gson.JsonObject
  * only [LiteRtBrain] talks to the real model, on the phone.
  */
 interface Brain {
-    /** Opens a chat that remembers its own turns. Slow the first time: the model is read into memory. */
-    suspend fun chat(system: String, tools: List<ToolSpec>): BrainChat
+    /**
+     * Opens a chat that remembers its own turns. [history]: what was said before in this chat (a chat the owner
+     * reopened from their past chats), given to the model first. Slow the first time on the phone: the model is
+     * read into memory.
+     */
+    suspend fun chat(system: String, tools: List<ToolSpec>, history: List<ChatTurn> = emptyList()): BrainChat
 
     /** One answer held to the JSON schema [schemaJson] (constrained decoding), for picking among fixed choices. */
     suspend fun json(system: String, prompt: String, schemaJson: String): String
 
     /**
-     * Looks at a picture ([image]: JPEG or PNG bytes) and answers held to [schemaJson]: what a screenshot shows.
-     * Gemma 4 E4B reads pictures as well as words (its LiteRT-LM file carries a vision part, loaded when needed).
+     * Looks at a screenshot and answers held to [schemaJson]: what it shows. [images] are its parts from top to
+     * bottom (JPEG or PNG bytes; see Pictures.parts): one for a short screen, a few overlapping ones for a tall one,
+     * so nothing is squeezed out of reach. Gemma 4 reads pictures as well as words.
      */
-    suspend fun readImage(system: String, image: ByteArray, prompt: String, schemaJson: String): String
+    suspend fun readImage(system: String, images: List<ByteArray>, prompt: String, schemaJson: String): String
 
     /** Lets go of the model's memory now (the assistant was switched off or removed). */
     suspend fun release() {}
@@ -29,6 +34,9 @@ interface BrainChat : AutoCloseable {
     suspend fun send(text: String): BrainTurn
     suspend fun sendToolResults(results: List<ToolResult>): BrainTurn
 }
+
+/** One earlier turn of a chat: the owner's words, or the assistant's answer as it was shown. */
+data class ChatTurn(val owner: Boolean, val text: String)
 
 /** What the model said back: words, or a request to run tools (or both). */
 data class BrainTurn(val text: String, val toolCalls: List<ToolCallRequest> = emptyList())

@@ -1,6 +1,11 @@
 package com.pitakaview.app.ui.settings
 
+import com.pitakaview.app.ui.components.FitakaSegmented
+import com.pitakaview.app.data.prefs.OwnerGender
 import com.pitakaview.app.assistant.AssistantText
+import com.pitakaview.app.assistant.CloudKey
+import com.pitakaview.app.data.prefs.AssistantEngine
+import com.pitakaview.app.data.prefs.AssistantLanguage
 import com.pitakaview.app.ui.assistant.AssistantCard
 import com.pitakaview.app.ui.assistant.AssistantSettingsUi
 import androidx.compose.foundation.layout.Column
@@ -54,11 +59,12 @@ object AboutText {
         "You can log an entry in a few taps, bring in entries from a GCash or MariBank statement, get reminders for paydays " +
         "and loan due dates, and see a monthly summary with a chart. " +
         "Your entries stay on your phone (and in Android's own Google backup, encrypted with your screen lock), with no account " +
-        "and no sign-up, plus an optional fingerprint lock and a backup file you keep yourself. The app goes online only to ask GitHub for a new version and, if you turn on the optional assistant " +
-        "(which runs on the phone), to download its model once; you can turn both off. " +
+        "and no sign-up, plus an optional fingerprint lock and a backup file you keep yourself. The app goes online only to ask GitHub for a new version and, if you turn on the optional assistant, " +
+        "to send your questions to Cloudflare's free AI on your own free account (or, if you choose the one on the phone, " +
+        "to download its model once); you can turn both off. " +
         "It has a playful hand-drawn look with six colour themes in light and dark. " +
-        "This version (1.3.0) adds an optional assistant that runs on the phone and reads screenshots, pictures kept with " +
-        "entries and loans, and Android's own Google backup, and feedback is very welcome."
+        "This version (1.4.0) names the assistant Pennington, lets it answer online through Cloudflare's free AI, " +
+        "keeps your past chats on the phone and reads long screenshots in full, and feedback is very welcome."
     const val FONT = "Fonts: Shantell Sans, Mali, Pangolin, Fuzzy Bubbles, Itim. SIL Open Font License 1.1"
     const val ICONS = "Icons: Streamline Freehand (streamlinehq.com), CC BY 4.0, some redrawn"
 }
@@ -108,10 +114,18 @@ fun SettingsScreen(
     onAssistantChange: (Boolean) -> Unit = {},
     onAssistantDownload: () -> Unit = {},
     onAssistantRemove: () -> Unit = {},
+    onAssistantEngine: (AssistantEngine) -> Unit = {},
+    onAssistantSaveKey: (CloudKey) -> Unit = {},
+    onAssistantRemoveKey: () -> Unit = {},
+    onAssistantLanguage: (AssistantLanguage) -> Unit = {},
+    ownerGender: OwnerGender = OwnerGender.UNSET,
+    onOwnerGenderChange: (OwnerGender) -> Unit = {},
 ) {
     val c = FitakaTheme.colors
     val type = MaterialTheme.typography
     FitakaScreen(title = "Settings", onBack = onBack, reveal = if (revealUpdates > 0) RevealRequest(UPDATES_TITLE_KEY, revealUpdates) else null) {
+        item(key = "you-title") { SectionHeader(AboutYouText.TITLE) }
+        item(key = "you") { AboutYouCard(ownerGender, onOwnerGenderChange) }
         item(key = "money-title") { SectionHeader("Money set-up") }
         item(key = "money") {
             FitakaCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
@@ -146,7 +160,12 @@ fun SettingsScreen(
         }
         item(key = ASSISTANT_TITLE_KEY) { SectionHeader(AssistantText.TITLE) }
         item(key = "assistant") {
-            Column { AssistantCard(assistant, onAssistantChange, onAssistantDownload, onAssistantRemove) }
+            Column {
+                AssistantCard(
+                    assistant, onAssistantChange, onAssistantDownload, onAssistantRemove,
+                    onAssistantEngine, onAssistantSaveKey, onAssistantRemoveKey, onAssistantLanguage,
+                )
+            }
         }
         item(key = "reminders-title") { SectionHeader("Reminders") }
         item(key = "reminders") { RemindersCard(reminders, onRemindersChange, onOpenPhoneSettings) }
@@ -184,5 +203,38 @@ fun SettingsScreen(
                 Text(AboutText.ICONS, style = type.bodySmall, color = c.inkMuted)
             }
         }
+    }
+}
+
+
+/** What Settings says about how Fitaka calls the owner. */
+object AboutYouText {
+    const val TITLE = "About you"
+    const val GENDER = "Gender"
+    const val WHY = "Fitaka and ${com.pitakaview.app.assistant.AssistantText.NAME} call you Bossing or Madam."
+    const val MALE = "Male"
+    const val FEMALE = "Female"
+    const val NOT_SET = "Not set"
+    fun calledYou(title: String?) = if (title == null) "Fitaka calls you nothing in particular." else "Fitaka calls you $title."
+}
+
+/** The owner's gender, for how Fitaka and the assistant call them: Bossing, Madam, or nothing until it is set. */
+@Composable
+fun AboutYouCard(gender: OwnerGender, onChange: (OwnerGender) -> Unit) {
+    val c = FitakaTheme.colors
+    val type = MaterialTheme.typography
+    val choices = listOf(OwnerGender.MALE, OwnerGender.FEMALE, OwnerGender.UNSET)
+    FitakaCard(Modifier.fillMaxWidth()) {
+        Text(AboutYouText.GENDER, style = type.titleMedium, color = c.ink)
+        Text(AboutYouText.WHY, style = type.bodyMedium, color = c.inkMuted)
+        Spacer(Modifier.height(8.dp))
+        FitakaSegmented(
+            options = listOf(AboutYouText.MALE, AboutYouText.FEMALE, AboutYouText.NOT_SET),
+            selectedIndex = choices.indexOf(gender),
+            onSelect = { onChange(choices[it]) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(AboutYouText.calledYou(gender.title), style = type.bodyMedium, color = c.ink)
     }
 }

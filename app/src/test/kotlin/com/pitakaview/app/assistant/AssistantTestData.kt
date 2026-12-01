@@ -96,8 +96,12 @@ class ScriptedBrain(private val reply: (sent: Any, round: Int) -> BrainTurn) : B
     var chatsClosed = 0
         private set
 
-    override suspend fun chat(system: String, tools: List<ToolSpec>): BrainChat {
+    /** What each chat was given as earlier turns. */
+    val histories = mutableListOf<List<ChatTurn>>()
+
+    override suspend fun chat(system: String, tools: List<ToolSpec>, history: List<ChatTurn>): BrainChat {
         systems += system
+        histories += history
         chatsOpened++
         return object : BrainChat {
             private var round = 0
@@ -120,11 +124,19 @@ class ScriptedBrain(private val reply: (sent: Any, round: Int) -> BrainTurn) : B
     override suspend fun json(system: String, prompt: String, schemaJson: String): String = jsonAnswer(prompt, schemaJson)
 
     /** What the model "sees" in a picture, as the test says; the pictures it was shown are kept. */
-    var imageAnswer: (image: ByteArray) -> String = { "{\"kind\":\"not_money\"}" }
+    var imageAnswer: (parts: List<ByteArray>) -> String = { "{\"kind\":\"not_money\"}" }
     val images = mutableListOf<ByteArray>()
+    val prompts = mutableListOf<String>()
+    val schemas = mutableListOf<String>()
 
-    override suspend fun readImage(system: String, image: ByteArray, prompt: String, schemaJson: String): String {
-        images += image
-        return imageAnswer(image)
+    /** Each screenshot's parts, as the model was shown them. */
+    val shown = mutableListOf<List<ByteArray>>()
+
+    override suspend fun readImage(system: String, images: List<ByteArray>, prompt: String, schemaJson: String): String {
+        this.images += images
+        shown += images
+        prompts += prompt
+        schemas += schemaJson
+        return imageAnswer(images)
     }
 }

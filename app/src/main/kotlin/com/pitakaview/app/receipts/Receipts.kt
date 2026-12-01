@@ -34,6 +34,62 @@ object Pictures {
     @OptIn(ExperimentalCoroutinesApi::class)
     val decoding: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
 
+    /** Width the parts of a screenshot are read at: a phone screen's own width, about, so small print stays sharp. */
+    const val READ_WIDTH = 1080
+
+    /** Parts a screenshot is cut into at most; a longer one gets taller parts. */
+    const val MAX_PARTS = 4
+
+    /** Each part is this many times as tall as it is wide: close to square, which picture readers see best. */
+    private const val PART_SHAPE = 1.3f
+
+    /** How much of a part's height the next one repeats, so a line cut at a seam is whole in one of them. */
+    private const val OVERLAP = 0.12f
+
+    /**
+     * [bytes] for reading, as JPEG parts from top to bottom: one for a screen no taller than a part, otherwise
+     * overlapping parts (at most [MAX_PARTS]) of a tall screenshot, such as a loan's whole payment schedule, each at
+     * [READ_WIDTH] at most. One picture squeezed to fit loses the small print and the lower rows; parts keep them.
+     * Null when Android cannot read it as a picture.
+     */
+    fun parts(bytes: ByteArray): List<ByteArray>? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= READ_WIDTH) sample *= 2
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val scale = minOf(1f, READ_WIDTH.toFloat() / decoded.width)
+        val page = if (scale < 1f) {
+            Bitmap.createScaledBitmap(decoded, READ_WIDTH, (decoded.height * scale).roundToInt().coerceAtLeast(1), true).also { if (it !== decoded) decoded.recycle() }
+        } else decoded
+        val w = page.width
+        val h = page.height
+        var partHeight = (w * PART_SHAPE).roundToInt()
+        if (h <= partHeight * 1.15f) return listOf(jpeg(page)).also { page.recycle() }
+        // How many parts the screen needs at that shape; past the cap, the parts grow taller instead.
+        var step = (partHeight * (1 - OVERLAP)).roundToInt()
+        var count = ((h - partHeight + step - 1) / step) + 1
+        if (count > MAX_PARTS) {
+            count = MAX_PARTS
+            partHeight = (h / (count - (count - 1) * OVERLAP)).roundToInt() + 1
+            step = (partHeight * (1 - OVERLAP)).roundToInt()
+        }
+        val out = (0 until count).map { i ->
+            // The last part ends at the bottom of the screen.
+            val top = if (i == count - 1) (h - partHeight).coerceAtLeast(0) else i * step
+            val part = Bitmap.createBitmap(page, 0, top, w, minOf(partHeight, h - top))
+            jpeg(part).also { if (part !== page) part.recycle() }
+        }
+        page.recycle()
+        return out
+    }
+
+    private fun jpeg(bitmap: Bitmap): ByteArray = ByteArrayOutputStream().use { out ->
+        bitmap.compress(Bitmap.CompressFormat.JPEG, QUALITY, out)
+        out.toByteArray()
+    }
+
     /** [bytes] as a JPEG at most [LONGEST_SIDE] on its longest side, or null when Android cannot read it as a picture. */
     fun shrink(bytes: ByteArray): ByteArray? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

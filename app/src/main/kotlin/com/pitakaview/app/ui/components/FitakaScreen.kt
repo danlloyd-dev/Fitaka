@@ -1,5 +1,6 @@
 package com.pitakaview.app.ui.components
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,6 +63,8 @@ fun FitakaScreen(
     showLogo: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
     pinnedAction: (@Composable () -> Unit)? = null,
+    /** A colour of its own for the footer, so it reads as apart from the page (the chat's message box); none: the page's. */
+    pinnedFill: Color? = null,
     /** An item of the list to bring into view: on a form, the first field with a problem after a refused Save. */
     reveal: RevealRequest? = null,
     /** Which cards stand above the page's first item; when it changes, a page still at its top stays there. */
@@ -131,6 +134,8 @@ fun FitakaScreen(
             Box(
                 Modifier
                     .fillMaxWidth()
+                    // Under the keyboard's and the navigation bar's room too, so the colour reaches the edge.
+                    .then(if (pinnedFill != null) Modifier.background(pinnedFill) else Modifier)
                     .drawBehind {
                         val w = FitakaDimens.borderThin.toPx()
                         drawLine(c.ink, Offset(0f, w / 2), Offset(size.width, w / 2), w)

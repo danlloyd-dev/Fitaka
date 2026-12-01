@@ -151,4 +151,100 @@ class ScreenshotPlansTest {
         assertEquals(ScreenshotPlans.NO_AMOUNT, plan("""{"kind":"spending","amount":0}""").words)
         assertTrue("a ₱ amount past belief is a misreading", plan("""{"kind":"spending","amount":999999999999}""").offers.isEmpty())
     }
+
+    // --- Every box the screen shows is filled in (owner, 2026-11-30: "boxes stayed empty"). ---
+
+    private val transport = CategoryEntity(id = 12, name = "Transport", kind = CategoryKind.EXPENSE, iconKey = "transport")
+    private val maribank = WalletEntity(id = 3, name = "MariBank", type = WalletType.BANK, provider = WalletProvider.MARIBANK, createdAt = Instant.EPOCH)
+
+    private fun entryOf(json: String): EntryDraft = (
+        ScreenshotPlans.plan(json, today, listOf(cash, gcash, maribank), listOf(food, transport, other), listOf(salary), emptyList()).offers.single() as Offer.Entry
+        ).draft
+
+    @Test
+    fun theCategoryIsTheModelsPickAmongTheOwnersOwnAndTheWordListOnlyBacksItUp() {
+        // The word list does not know "LALAMOVE"; the model, reading the screen, knows it is a delivery ride.
+        assertEquals(transport.id, entryOf("""{"kind":"spending","amount":180,"what":"LALAMOVE DELIVERY","category":"Transport","app":"GCash"}""").categoryId)
+        // A name that is not one of the owner's is ignored: the word list decides (Jollibee is food).
+        assertEquals(food.id, entryOf("""{"kind":"spending","amount":250,"what":"Jollibee","category":"Fast food"}""").categoryId)
+    }
+
+    @Test
+    fun aTransferFillsBothWalletsAndAnIncomeTheOneItCameInto() {
+        val moved = entryOf("""{"kind":"transfer","amount":5000,"from_account":"GCash","to_account":"MariBank Savings","app":"GCash"}""")
+        assertEquals(EntryKind.TRANSFER, moved.kind)
+        assertEquals(gcash.id, moved.fromWalletId)
+        assertEquals(maribank.id, moved.toWalletId)
+        assertNull("a transfer has no category", moved.categoryId)
+
+        val sameBothWays = entryOf("""{"kind":"transfer","amount":5000,"from_account":"GCash","to_account":"GCash"}""")
+        assertNull("money cannot move from a wallet into itself", sameBothWays.toWalletId)
+
+        val paid = entryOf("""{"kind":"income","amount":15000,"to_account":"MariBank","who":"ACME Corp","category":"Salary"}""")
+        assertEquals(maribank.id, paid.toWalletId)
+        assertNull(paid.fromWalletId)
+        assertEquals(salary.id, paid.categoryId)
+    }
+
+    @Test
+    fun theSpendingWalletIsTheAccountTheMoneyLeftOrElseTheAppTheScreenIsFrom() {
+        assertEquals(maribank.id, entryOf("""{"kind":"spending","amount":99,"what":"Load","from_account":"MariBank","app":"GCash"}""").fromWalletId)
+        assertEquals(gcash.id, entryOf("""{"kind":"spending","amount":99,"what":"Load","app":"GCash"}""").fromWalletId)
+    }
+
+    @Test
+    fun theReferenceNumberAndAFeeGoInTheNote() {
+        val d = entryOf("""{"kind":"spending","amount":1000,"what":"Send money","who":"Juan","reference":"5012 345 678901","fee":15,"app":"GCash"}""")
+        assertEquals("Send money Juan, Ref. 5012 345 678901, fee ₱15.00", d.note)
+    }
+
+    @Test
+    fun aLoanPaymentKnowsTheWalletItWasPaidFrom() {
+        val loan = LoanWithPaid(
+            LoanEntity(id = 7, direction = LoanDirection.I_OWE, counterparty = "GLoan", principalCentavos = 1_000_000, totalPayableCentavos = 1_200_000, startDate = today.minusMonths(2), createdAt = Instant.EPOCH),
+            paidCentavos = 0,
+        )
+        val payment = ScreenshotPlans.plan(
+            """{"kind":"loan_payment","amount":1000,"to_account":"GLoan","from_account":"GCash","reference":"98765"}""",
+            today, listOf(cash, gcash), listOf(food), listOf(salary), listOf(loan),
+        ).offers.single() as Offer.Payment
+        assertEquals(7L, payment.loanId)
+        assertEquals(gcash.id, payment.draft.fromWalletId)
+        assertEquals("Ref. 98765", payment.draft.note)
+    }
+
+    @Test
+    fun aNewLoanKnowsTheWalletTheMoneyCameInto() {
+        val d = (ScreenshotPlans.plan(
+            """{"kind":"loan","lender":"GLoan","app":"GCash","borrowed":10000,"total_to_pay":12000,"installment":1000,"installments":12}""",
+            today, listOf(cash, gcash), listOf(food), listOf(salary), emptyList(),
+        ).offers.single() as Offer.Loan).draft
+        assertEquals(gcash.id, d.walletId)
+    }
+
+    @Test
+    fun aScheduleRowReadInTwoPartsOfTheScreenshotCountsOnce() {
+        // Twelve monthly rows, the 6th and 7th read twice where two parts overlap; the copies are the same row.
+        val rows = (0 until 12).map { i ->
+            val date = LocalDate.of(2026, 6, 10).plusMonths(i.toLong())
+            """{"date":"$date","amount":1500,"paid":${i < 6}}"""
+        }
+        val withRepeats = (rows.take(7) + rows.subList(5, 12)).joinToString(",")
+        val d = loanOf("""{"kind":"loan","lender":"Kasama Lending","installments":12,"schedule":[$withRepeats]}""")
+        assertEquals(1_800_000L, d.totalCentavos)
+        assertEquals(12, d.payments)
+        assertEquals(6, d.paidCount)
+    }
+
+    @Test
+    fun theModelIsToldThePartsAndOffersOnlyTheOwnersCategories() {
+        assertTrue(ScreenshotPlans.prompt(today, 3).contains("comes in 3 parts, from top to bottom"))
+        assertTrue("one part needs no words about parts", !ScreenshotPlans.prompt(today, 1).contains("parts"))
+        val schema = com.google.gson.JsonParser.parseString(ScreenshotPlans.schema(listOf("Food", "Transport"))).asJsonObject
+        val category = schema.getAsJsonObject("properties").getAsJsonObject("category")
+        assertEquals(listOf("Food", "Transport"), category.getAsJsonArray("enum").map { it.asString })
+        for (field in listOf("from_account", "to_account", "reference", "fee")) {
+            assertTrue(field, schema.getAsJsonObject("properties").has(field))
+        }
+    }
 }

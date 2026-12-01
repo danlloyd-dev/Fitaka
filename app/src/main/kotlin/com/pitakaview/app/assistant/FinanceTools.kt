@@ -94,6 +94,20 @@ class FinanceTools(
             ),
         ),
         ToolSpec(TIPS, "Things worth pointing out now: bills due, overspending, low baon, paydays, savings deadlines."),
+        ToolSpec(
+            BUDGET, "For budgeting advice: the owner's usual month (income, spending, loan payments, what is left), the biggest " +
+                "spending categories, the one that grew most, and saving targets of 10% and 20% of income.",
+        ),
+        ToolSpec(
+            LOAN_CHECK, "Whether the owner can take a NEW loan: their usual month, what their loans already take, how much more a month " +
+                "would still fit, and, when they say the new loan's payment, whether it fits.",
+            listOf(
+                ToolParamSpec("payment", "The new loan's payment in pesos, each time it is paid, if the owner said it.", type = "number"),
+                ToolParamSpec("payments_per_month", "1 (monthly, the default) or 2 (twice a month).", type = "integer"),
+                ToolParamSpec("total", "The new loan's total to pay back in pesos, if said instead of a payment.", type = "number"),
+                ToolParamSpec("months", "How many months to pay, with total.", type = "integer"),
+            ),
+        ),
     )
 
     /** Runs [call]. A tool that fails or is unknown answers with an error the model can read, never a crash. */
@@ -111,6 +125,8 @@ class FinanceTools(
                 FIND -> find(args)
                 DRAFT -> draft(args)
                 TIPS -> tips()
+                BUDGET -> budget()
+                LOAN_CHECK -> loanCheck(args)
                 else -> ToolOutcome(call.name, mapOf("error" to "There is no tool called ${call.name}."))
             }
         } catch (e: IllegalArgumentException) {
@@ -188,6 +204,141 @@ class FinanceTools(
             ),
             amounts = listOf(total, beforeTotal, kotlin.math.abs(difference)) + shown.map { it.totalCentavos },
             plain = plain,
+        )
+    }
+
+    // --- Advice: budgeting and new loans (owner, 2026-11-30: "budget advice, and loan advice if I get a new loan") ---
+
+    /**
+     * The owner's usual month: the last three whole months, leaving out months with nothing in them (a new owner is
+     * not averaged down with empty months), or this month so far when there is no whole month yet. Loan payments a
+     * month are the open loans' own installments.
+     */
+    private class UsualMonth(val label: String, val months: Int, val income: Long, val spending: Long, val loans: Long) {
+        val left get() = income - spending - loans
+    }
+
+    private suspend fun usualMonth(): UsualMonth {
+        val day = today()
+        val dao = db.transactionDao()
+        suspend fun total(purpose: TxPurpose, from: LocalDate, to: LocalDate) = dao.observeCategoryTotals(purpose, from, to).first().sumOf { it.totalCentavos }
+        val whole = (1..3).map { YearMonth.from(day).minusMonths(it.toLong()) }.reversed()
+            .map { m -> Triple(m, total(TxPurpose.INCOME, m.atDay(1), m.atEndOfMonth()), total(TxPurpose.EXPENSE, m.atDay(1), m.atEndOfMonth())) }
+            .filter { (_, income, spending) -> income > 0 || spending > 0 }
+        val loans = db.loanDao().observeOpen().first().filter { it.loan.direction == LoanDirection.I_OWE }
+            .sumOf { row -> (row.loan.installmentCentavos ?: 0L) * (if (row.loan.secondDueDay != null) 2 else 1) }
+        if (whole.isEmpty()) {
+            val start = YearMonth.from(day).atDay(1)
+            return UsualMonth("this month so far", 1, total(TxPurpose.INCOME, start, day), total(TxPurpose.EXPENSE, start, day), loans)
+        }
+        fun avg(sum: Long) = (sum + whole.size / 2) / whole.size
+        val label = if (whole.size == 1) AskPeriod.monthLabel(whole.single().first)
+        else "${AskPeriod.monthLabel(whole.first().first)} to ${AskPeriod.monthLabel(whole.last().first)}, a month on average"
+        return UsualMonth(label, whole.size, avg(whole.sumOf { it.second }), avg(whole.sumOf { it.third }), loans)
+    }
+
+    private fun percentOf(part: Long, whole: Long): String = if (whole <= 0) "unknown (no income recorded)" else "${(part * 100 + whole / 2) / whole}% of income"
+
+    private suspend fun budget(): ToolOutcome {
+        val usual = usualMonth()
+        val day = today()
+        val last = YearMonth.from(day).minusMonths(1)
+        val dao = db.transactionDao()
+        val lastRows = dao.observeCategoryTotals(TxPurpose.EXPENSE, last.atDay(1), last.atEndOfMonth()).first()
+        val beforeRows = dao.observeCategoryTotals(TxPurpose.EXPENSE, last.minusMonths(1).atDay(1), last.minusMonths(1).atEndOfMonth()).first()
+        val threeMonths = dao.observeCategoryTotals(TxPurpose.EXPENSE, last.minusMonths(2).atDay(1), last.atEndOfMonth()).first()
+        val biggest = threeMonths.take(3).map { it.name to (it.totalCentavos + usual.months / 2) / maxOf(usual.months, 1) }
+        val grew = lastRows.mapNotNull { row ->
+            val before = beforeRows.firstOrNull { it.categoryId == row.categoryId }?.totalCentavos ?: 0L
+            (row.totalCentavos - before).takeIf { it > 0 && before > 0 }?.let { Triple(row.name, it, row.totalCentavos) }
+        }.maxByOrNull { it.second }
+        val soFar = dao.observeCategoryTotals(TxPurpose.EXPENSE, YearMonth.from(day).atDay(1), day).first().sumOf { it.totalCentavos }
+        val wallets = db.walletDao().observeActiveWithBalance().first().sumOf { it.balanceCentavos }
+        val save10 = (usual.income + 5) / 10
+        val save20 = (usual.income + 2) / 5
+        val covered = if (usual.spending > 0) String.format(java.util.Locale.ENGLISH, "%.1f months of spending", wallets.toDouble() / usual.spending) else null
+        val amounts = mutableListOf(usual.income, usual.spending, usual.loans, kotlin.math.abs(usual.left), soFar, wallets, save10, save20)
+        biggest.forEach { amounts += it.second }
+        grew?.let { amounts += it.second; amounts += it.third }
+        return ToolOutcome(
+            BUDGET,
+            response = mapOf(
+                "based_on" to usual.label,
+                "income_a_month" to Peso.format(usual.income),
+                "spending_a_month" to Peso.format(usual.spending),
+                "loan_payments_a_month" to Peso.format(usual.loans),
+                (if (usual.left >= 0) "left_a_month" else "short_a_month") to Peso.format(kotlin.math.abs(usual.left)),
+                "biggest_spending_a_month" to biggest.map { mapOf("category" to it.first, "amount" to Peso.format(it.second)) },
+                "grew_most_last_month" to grew?.let { mapOf("category" to it.first, "more_than_the_month_before" to Peso.format(it.second), "last_month" to Peso.format(it.third)) },
+                "spent_this_month_so_far" to Peso.format(soFar),
+                "saving_10_percent_of_income" to Peso.format(save10),
+                "saving_20_percent_of_income" to Peso.format(save20),
+                "in_all_wallets_now" to Peso.format(wallets),
+                "wallets_cover" to covered,
+            ),
+            amounts = amounts,
+            plain = "In a usual month (${usual.label}) ${Peso.format(usual.income)} comes in, ${Peso.format(usual.spending)} is spent and loans take " +
+                "${Peso.format(usual.loans)}, so " + (if (usual.left >= 0) "${Peso.format(usual.left)} is left." else "you are short ${Peso.format(-usual.left)}.") +
+                (biggest.firstOrNull()?.let { " Most goes to ${it.first}, ${Peso.format(it.second)} a month." } ?: ""),
+        )
+    }
+
+    private suspend fun loanCheck(args: Map<String, Any?>): ToolOutcome {
+        val usual = usualMonth()
+        val perMonth = (args["payments_per_month"] as? Number)?.toInt()?.takeIf { it in 1..2 } ?: 1
+        val months = (args["months"] as? Number)?.toInt()?.takeIf { it in 1..600 }
+        val payment = args.amountCentavos("payment")
+        val total = args.amountCentavos("total")
+        val newMonthly = when {
+            payment != null -> payment * perMonth
+            total != null && months != null -> (total + months - 1) / months
+            else -> null
+        }
+        val limit = usual.income * LOAN_SHARE_PERCENT / 100
+        // The most a new loan can take a month: within the share of income, and without spending more than comes in.
+        val room = minOf(limit - usual.loans, usual.left).coerceAtLeast(0)
+        val open = db.loanDao().observeOpen().first().filter { it.loan.direction == LoanDirection.I_OWE }
+        val soon = open.mapNotNull { LoanMath.nextDue(it.loan, it.paidCentavos) }.filter { !it.date.isAfter(today().plusDays(30)) }.sumOf { it.amountCentavos }
+        val amounts = mutableListOf(usual.income, usual.spending, usual.loans, kotlin.math.abs(usual.left), limit, room, soon)
+        val response = mutableMapOf<String, Any?>(
+            "based_on" to usual.label,
+            "income_a_month" to Peso.format(usual.income),
+            "spending_a_month" to Peso.format(usual.spending),
+            "loans_now_a_month" to Peso.format(usual.loans),
+            "loans_now_take" to percentOf(usual.loans, usual.income),
+            (if (usual.left >= 0) "left_a_month_now" else "short_a_month_now") to Peso.format(kotlin.math.abs(usual.left)),
+            "open_loans" to open.size,
+            "due_in_the_next_30_days" to Peso.format(soon),
+            "rule" to "Fitaka's rule: all loan payments together at most $LOAN_SHARE_PERCENT% of income (${Peso.format(limit)} a month), and never more going out than comes in.",
+            "room_for_a_new_loan_a_month" to Peso.format(room),
+        )
+        val verdict: String
+        if (usual.income <= 0) {
+            verdict = "cannot tell: no income is recorded"
+        } else if (newMonthly == null) {
+            verdict = if (room > 0) "a new loan fits if it takes at most ${Peso.format(room)} a month" else "no new loan fits now"
+        } else {
+            val leftAfter = usual.left - newMonthly
+            amounts += newMonthly
+            amounts += kotlin.math.abs(leftAfter)
+            response["new_loan_a_month"] = Peso.format(newMonthly)
+            response[if (leftAfter >= 0) "left_a_month_after" else "short_a_month_after"] = Peso.format(kotlin.math.abs(leftAfter))
+            response["loans_after_take"] = percentOf(usual.loans + newMonthly, usual.income)
+            verdict = when {
+                leftAfter < 0 -> "does not fit: more would go out than comes in"
+                usual.loans + newMonthly > limit -> "tight: it fits the money but loans would take more than $LOAN_SHARE_PERCENT% of income"
+                else -> "fits"
+            }
+        }
+        response["verdict"] = verdict
+        return ToolOutcome(
+            LOAN_CHECK, response = response, amounts = amounts,
+            plain = when {
+                usual.income <= 0 -> "Fitaka has no income recorded, so it cannot tell whether a new loan fits."
+                newMonthly == null -> "In a usual month (${usual.label}) ${Peso.format(usual.income)} comes in and your loans take ${Peso.format(usual.loans)}. " +
+                    (if (room > 0) "A new loan fits if it takes at most ${Peso.format(room)} a month." else "No new loan fits now.")
+                else -> "A new loan of ${Peso.format(newMonthly)} a month: $verdict."
+            },
         )
     }
 
@@ -465,6 +616,11 @@ class FinanceTools(
         const val FIND = "find_entries"
         const val DRAFT = "draft_entry"
         const val TIPS = "tips"
+        const val BUDGET = "budget_check"
+        const val LOAN_CHECK = "loan_check"
+
+        /** Fitaka's rule for a new loan: all loan payments together at most this share of what comes in each month. */
+        const val LOAN_SHARE_PERCENT = 30
 
         /** Categories listed per answer; the total covers all of them. */
         private const val TOP = 8

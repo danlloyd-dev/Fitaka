@@ -37,9 +37,12 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,6 +61,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pitakaview.app.assistant.Assistant
 import com.pitakaview.app.assistant.AssistantText
 import com.pitakaview.app.assistant.BrainMissingException
+import com.pitakaview.app.assistant.CloudProblem
 import com.pitakaview.app.assistant.DraftOffer
 import com.pitakaview.app.assistant.EntryDraft
 import com.pitakaview.app.assistant.ModelState
@@ -83,17 +87,28 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import com.pitakaview.app.assistant.markedSaved
+import com.pitakaview.app.assistant.withId
+import com.pitakaview.app.assistant.offerId
+import com.pitakaview.app.ui.icons.FitakaIcons
+import com.pitakaview.app.ui.components.FitakaIconButton
+import com.pitakaview.app.data.prefs.AssistantEngine
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 
-/** One line of the chat. */
+/** One line of the chat. Saved with past chats (ChatStore). */
 @Immutable
+@Serializable
 sealed interface ChatLine {
-    /** [picture]: a screenshot the owner sent (its staged file). */
+    /** [picture]: a screenshot the owner sent (the chat's own copy of it). */
+    @Serializable @SerialName("owner")
     data class Owner(val text: String, val picture: String? = null) : ChatLine
 
     /**
      * [ownWords]: the model's answer was replaced with Fitaka's own sums (see AmountGuard). [offers]: forms to open,
      * filled in. [notes]: what to check (said small, under the answer).
      */
+    @Serializable @SerialName("helper")
     data class Helper(val text: String, val ownWords: Boolean = false, val offers: List<Offer> = emptyList(), val notes: List<String> = emptyList()) : ChatLine
 }
 
@@ -101,7 +116,17 @@ sealed interface ChatLine {
  * The chat. Kept in a ViewModel so turning the phone keeps the conversation; nothing of it is stored, so
  * leaving the screen and coming back starts afresh (the owner's questions are not kept anywhere).
  */
-class AssistantViewModel(private val assistant: Assistant, private val receipts: Receipts? = null) : ViewModel() {
+class AssistantViewModel(
+    private val assistant: Assistant,
+    private val receipts: Receipts? = null,
+    /** Where past chats are kept (on this phone only); null: the chat is not kept. */
+    private val chats: ChatStore? = null,
+    /** A past chat to carry on; null: the most recent one (owner, 2026-11-30), or a new one when there is none. */
+    openId: Long? = null,
+    /** Where forms opened from this chat say they were saved; null: the cards are never marked. */
+    private val offerResults: com.pitakaview.app.assistant.OfferResults? = null,
+    private val now: () -> Long = System::currentTimeMillis,
+) : ViewModel() {
     val input = TextFieldState()
     val lines = mutableStateListOf<ChatLine>()
     var thinking by mutableStateOf(false)
@@ -110,6 +135,73 @@ class AssistantViewModel(private val assistant: Assistant, private val receipts:
     /** Whether an answer has come back yet: until then, a note says the first one is slower. */
     var answeredOnce by mutableStateOf(false)
         private set
+
+    /** What the assistant is doing right now, in the owner's words (null when it is not at work). */
+    var step by mutableStateOf<String?>(null)
+        private set
+
+    /** Lines up to this index have already popped in; a line after it pops in once when it first shows. */
+    var playedUpTo by mutableIntStateOf(-1)
+        private set
+
+    fun played(index: Int) {
+        if (index > playedUpTo) playedUpTo = index
+    }
+
+    /** The chat being shown, once it has something in it; it is saved after each answer. */
+    private var chatId: Long? = null
+    private var startedAt = 0L
+
+    /** Whether there is a chat to leave for a new one. */
+    val hasChat: Boolean get() = lines.isNotEmpty()
+
+    /** Starts a new chat: the one shown is already kept with the past chats. */
+    fun newChat() {
+        if (thinking) return
+        lines.clear()
+        chatId = null
+        playedUpTo = -1
+        step = null
+        viewModelScope.launch { agent.reset() }
+    }
+
+    /** Opens a past chat to carry on: its lines as they were, and the model given what was said. */
+    private suspend fun open(id: Long) {
+        val saved = chats?.load(id) ?: return
+        val shown = ChatStore.withoutMissingPictures(saved.lines)
+        lines.clear()
+        lines.addAll(shown)
+        playedUpTo = lines.lastIndex
+        chatId = saved.id
+        startedAt = saved.startedAt
+        answeredOnce = true
+        agent.resume(ChatStore.turnsOf(shown))
+    }
+
+    /** Cards whose form was saved say so (and the chat is kept that way). */
+    private suspend fun markSaved(ids: Set<String>) {
+        var changed = false
+        for (i in lines.indices) {
+            val line = lines[i] as? ChatLine.Helper ?: continue
+            if (line.offers.none { !it.saved && it.offerId in ids }) continue
+            lines[i] = line.copy(offers = line.offers.map { if (!it.saved && it.offerId in ids) it.markedSaved() else it })
+            changed = true
+        }
+        if (changed) keep()
+    }
+
+    /** Each offer gets an id, which its form says back when it is saved. */
+    private fun withIds(offers: List<Offer>) = offers.map { it.withId(java.util.UUID.randomUUID().toString()) }
+
+    /** Saves the chat as it is now, to come back to (kept on this phone only, until the owner deletes it). */
+    private suspend fun keep() {
+        val store = chats ?: return
+        if (lines.isEmpty()) return
+        val at = now()
+        val id = chatId ?: at.also { chatId = it; startedAt = it }
+        runCatching { store.save(SavedChat(id, ChatStore.titleOf(lines).ifBlank { AssistantText.SCREENSHOT }, startedAt, at, lines.toList())) }
+            .onFailure { Log.w(TAG, "The chat could not be saved", it) }
+    }
 
     /** Null while they are being worked out. */
     var tips by mutableStateOf<List<Tip>?>(null)
@@ -122,6 +214,10 @@ class AssistantViewModel(private val assistant: Assistant, private val receipts:
     private val agent = assistant.newAgent()
 
     init {
+        viewModelScope.launch {
+            (openId ?: chats?.mostRecentId())?.let { open(it) }
+            offerResults?.saved?.collect { ids -> markSaved(ids) }
+        }
         viewModelScope.launch {
             tips = try {
                 assistant.tips()
@@ -143,9 +239,11 @@ class AssistantViewModel(private val assistant: Assistant, private val receipts:
         thinking = true
         viewModelScope.launch {
             val line = try {
-                agent.ask(question).let { a -> ChatLine.Helper(a.text, a.ownWords, a.drafts.map { Offer.Entry(it.draft, it.summary) }) }
+                agent.ask(question) { step = it }.let { a -> ChatLine.Helper(a.text, a.ownWords, withIds(a.drafts.map { Offer.Entry(it.draft, it.summary) })) }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: CloudProblem) {
+                ChatLine.Helper(e.message ?: AssistantText.FAILED_ANSWER)
             } catch (e: BrainMissingException) {
                 ChatLine.Helper(AssistantText.NOT_READY)
             } catch (e: Exception) {
@@ -153,8 +251,10 @@ class AssistantViewModel(private val assistant: Assistant, private val receipts:
                 ChatLine.Helper(AssistantText.FAILED_ANSWER)
             }
             lines += line
+            step = null
             thinking = false
             answeredOnce = true
+            keep()
         }
     }
 
@@ -169,18 +269,23 @@ class AssistantViewModel(private val assistant: Assistant, private val receipts:
     fun readScreenshot(bytes: ByteArray) {
         if (thinking) return
         thinking = true
+        step = AssistantText.STEP_SCREENSHOT
         viewModelScope.launch {
             val staged = receipts?.files?.stage(bytes)
             if (staged == null) {
                 lines += ChatLine.Helper(ReceiptsDraft.NOT_A_PICTURE)
+                step = null
                 thinking = false
                 return@launch
             }
-            lines += ChatLine.Owner(AssistantText.SCREENSHOT, staged.path)
+            val kept = chats?.keepPicture(staged)
+            lines += ChatLine.Owner(AssistantText.SCREENSHOT, (kept ?: staged).path)
             val line = try {
-                assistant.screenshotReader().read(staged).let { ChatLine.Helper(it.words, offers = it.offers, notes = it.notes) }
+                assistant.screenshotReader().read(staged, original = bytes).let { ChatLine.Helper(it.words, offers = withIds(it.offers), notes = it.notes) }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: CloudProblem) {
+                ChatLine.Helper(e.message ?: AssistantText.FAILED_ANSWER)
             } catch (e: BrainMissingException) {
                 ChatLine.Helper(AssistantText.NOT_READY)
             } catch (e: Exception) {
@@ -188,8 +293,10 @@ class AssistantViewModel(private val assistant: Assistant, private val receipts:
                 ChatLine.Helper(AssistantText.FAILED_ANSWER)
             }
             lines += line
+            step = null
             thinking = false
             answeredOnce = true
+            keep()
         }
     }
 
@@ -204,12 +311,18 @@ class AssistantViewModel(private val assistant: Assistant, private val receipts:
 }
 
 @Composable
-fun AssistantRoute(onBack: () -> Unit, onOpenOffer: (Offer) -> Unit) {
+fun AssistantRoute(onBack: () -> Unit, onOpenOffer: (Offer) -> Unit, chatId: Long? = null, onHistory: () -> Unit = {}) {
     val container = LocalAppContainer.current
-    val vm = viewModel { AssistantViewModel(container.assistant, container.receipts) }
+    val vm = viewModel { AssistantViewModel(container.assistant, container.receipts, container.chatStore, chatId, container.offerResults) }
     val model by vm.model.collectAsStateWithLifecycle()
+    val engine by container.assistant.engine.collectAsStateWithLifecycle(initialValue = AssistantEngine.ONLINE)
+    val ownerTitle by container.assistant.ownerTitle.collectAsStateWithLifecycle(initialValue = null)
     AssistantContent(
         model = model, tips = vm.tips, lines = vm.lines, thinking = vm.thinking, answeredOnce = vm.answeredOnce,
+        step = vm.step, playedUpTo = vm.playedUpTo, onPlayed = vm::played,
+        subtitle = if (engine == AssistantEngine.PHONE) AssistantText.SUBTITLE_PHONE else AssistantText.SUBTITLE_ONLINE,
+        onHistory = onHistory, onNewChat = if (vm.hasChat) vm::newChat else null,
+        ownerTitle = ownerTitle,
         hasRoom = vm.hasRoom, input = vm.input, onSend = { vm.send() }, onSuggestion = vm::send,
         onDownload = vm::download, onOpenOffer = onOpenOffer, onBack = onBack, onScreenshot = { vm.readScreenshot(it) },
     )
@@ -233,6 +346,18 @@ fun AssistantContent(
     onOpenOffer: (Offer) -> Unit,
     onBack: () -> Unit,
     onScreenshot: suspend (ByteArray) -> Unit = {},
+    /** What it is doing while [thinking]. */
+    step: String? = null,
+    /** Lines after this index pop in when they first show; pictures of the screen pass the default, so nothing moves. */
+    playedUpTo: Int = Int.MAX_VALUE,
+    onPlayed: (Int) -> Unit = {},
+    subtitle: String? = null,
+    /** Past chats; null hides the button. */
+    onHistory: (() -> Unit)? = null,
+    /** A new chat; null (nothing to leave yet) hides the button. */
+    onNewChat: (() -> Unit)? = null,
+    /** How the owner is called (Bossing, Madam), or null. */
+    ownerTitle: String? = null,
 ) {
     val pickScreenshot = rememberPicturePicker(onScreenshot)
     val c = FitakaTheme.colors
@@ -240,15 +365,22 @@ fun AssistantContent(
     val ready = model == ModelState.Ready
     FitakaScreen(
         title = AssistantText.TITLE,
-        subtitle = "On this phone only",
+        subtitle = subtitle,
+        actions = {
+            // The two chat buttons as a pair, close together (the bar's own spacing is for things apart).
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                onNewChat?.let { FitakaIconButton(FitakaIcons.NewChat, AssistantText.NEW_CHAT, { if (!thinking) it() }) }
+                onHistory?.let { FitakaIconButton(FitakaIcons.History, AssistantText.PAST_CHATS, it) }
+            }
+        },
         onBack = onBack,
         // The newest line comes into view as it arrives.
         reveal = if (lines.isEmpty() && !thinking) null else RevealRequest(if (thinking) "thinking" else "line-${lines.lastIndex}", lines.size * 2 + if (thinking) 1 else 0),
+        // The message box sits on a colour of its own (owner, 2026-11-30: "a line is not enough").
+        pinnedFill = c.homeTint,
         pinnedAction = if (!ready) null else {
             {
                 Column {
-                FitakaChip(AssistantText.READ_SCREENSHOT, selected = false, onClick = { if (!thinking) pickScreenshot() })
-                Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FitakaTextField(
                         state = input, label = "Message", placeholder = AssistantText.PLACEHOLDER,
@@ -257,6 +389,8 @@ fun AssistantContent(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         onKeyboardAction = { onSend() },
                     )
+                    // A screenshot to read: a paperclip just before Send, as in a messaging app.
+                    FitakaIconButton(FitakaIcons.Attach, AssistantText.ATTACH, { if (!thinking) pickScreenshot() }, Modifier.padding(bottom = 6.dp))
                     FitakaButton(AssistantText.SEND, onSend, style = FitakaButtonStyle.Primary, enabled = !thinking)
                 }
                 }
@@ -284,34 +418,29 @@ fun AssistantContent(
             }
         }
         if (!ready) {
-            item(key = "status") { ModelStatusCard(model, hasRoom, onDownload, note = AssistantText.NOT_READY) }
+            item(key = "status") {
+                // Without a key, the card itself says where to add it; the download note is for the phone model.
+                ModelStatusCard(model, hasRoom, onDownload, note = AssistantText.NOT_READY.takeIf { model != ModelState.NeedsKey })
+            }
         }
         if (ready && lines.isEmpty() && !thinking) {
-            item(key = "suggestions") {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AssistantText.SUGGESTIONS.forEach { FitakaChip(it, selected = false, onClick = { onSuggestion(it) }) }
-                }
-            }
+            item(key = "suggestions") { Greeting(AssistantText.SUGGESTIONS, onSuggestion, AssistantText.greeting(ownerTitle)) }
         }
         lines.forEachIndexed { index, line ->
             item(key = "line-$index") {
-                when (line) {
-                    is ChatLine.Owner -> OwnerBubble(line.text, line.picture)
-                    is ChatLine.Helper -> HelperBubble(line, onOpenOffer)
+                // A line pops in once, as it arrives; one already seen (scrolled back to, or the screen turned) stays put.
+                val fresh = remember { index > playedUpTo }
+                LaunchedEffect(Unit) { if (fresh) onPlayed(index) }
+                PopIn(play = fresh) {
+                    when (line) {
+                        is ChatLine.Owner -> OwnerBubble(line.text, line.picture)
+                        is ChatLine.Helper -> HelperBubble(line, onOpenOffer, fresh)
+                    }
                 }
             }
         }
         if (thinking) {
-            item(key = "thinking") {
-                Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Alkansya(mood = AlkansyaMood.SLEEPY, width = 36.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(AssistantText.THINKING, style = type.bodyLarge, color = c.ink)
-                    }
-                    if (!answeredOnce) Text(AssistantText.FIRST_ANSWER, style = type.bodySmall, color = c.inkMuted, modifier = Modifier.padding(start = 44.dp))
-                }
-            }
+            item(key = "thinking") { ThinkingRow(step, firstAnswer = !answeredOnce) }
         }
     }
 }
@@ -320,18 +449,7 @@ fun AssistantContent(
 private fun OwnerBubble(text: String, picture: String? = null) {
     val c = FitakaTheme.colors
     if (picture != null) {
-        val small by produceState<ImageBitmap?>(null, picture) { value = withContext(Pictures.decoding) { Pictures.preview(File(picture), 360)?.asImageBitmap() } }
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-            small?.let {
-                Image(
-                    it, contentDescription = text,
-                    modifier = Modifier.widthIn(max = 160.dp).heightIn(max = 280.dp)
-                        .sketchBox(RoundedCornerShape(FitakaDimens.corner), c.card, c.ink, borderWidth = FitakaDimens.borderThin)
-                        .clip(RoundedCornerShape(FitakaDimens.corner)),
-                    contentScale = ContentScale.Fit,
-                )
-            } ?: Text(text, style = MaterialTheme.typography.bodyLarge, color = c.ink)
-        }
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { ChatPicture(picture) }
         return
     }
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
@@ -348,25 +466,25 @@ private fun OwnerBubble(text: String, picture: String? = null) {
 }
 
 @Composable
-private fun HelperBubble(line: ChatLine.Helper, onOpenOffer: (Offer) -> Unit) {
+private fun HelperBubble(line: ChatLine.Helper, onOpenOffer: (Offer) -> Unit, fresh: Boolean = false) {
     val c = FitakaTheme.colors
     val type = MaterialTheme.typography
     Row(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.Top) {
-        Alkansya(mood = AlkansyaMood.HELLO, width = 36.dp)
+        AnimatedAlkansya(width = 40.dp, hop = fresh)
         Spacer(Modifier.width(8.dp))
-        FitakaCard(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
-            Text(line.text, style = type.bodyLarge, color = c.ink)
-            if (line.ownWords) {
-                Text(AssistantText.OWN_WORDS, style = type.bodySmall, color = c.inkMuted, modifier = Modifier.padding(top = 4.dp))
-            }
+        FitakaCard(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+            CountUpAnswer(line.text, play = fresh)
             line.offers.forEach { offer ->
-                Spacer(Modifier.height(8.dp))
-                Text(offer.summary.replaceFirstChar { it.uppercase() }, style = type.titleSmall, color = c.ink)
-                Spacer(Modifier.height(4.dp))
-                FitakaButton(AssistantText.CHECK_AND_SAVE, { onOpenOffer(offer) }, Modifier.fillMaxWidth())
+                Spacer(Modifier.height(10.dp))
+                OfferPanel(offer) { onOpenOffer(offer) }
             }
-            line.notes.forEach { note ->
-                Text(note, style = type.bodySmall, color = c.inkMuted, modifier = Modifier.padding(top = 6.dp))
+            if (line.notes.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { line.notes.forEach { NoteLine(it) } }
+            }
+            if (line.ownWords) {
+                Spacer(Modifier.height(10.dp))
+                OwnWordsBadge()
             }
         }
     }
@@ -380,6 +498,7 @@ fun ModelStatusCard(model: ModelState, hasRoom: Boolean, onDownload: () -> Unit,
     FitakaCard(modifier.fillMaxWidth()) {
         val (words, action) = when (model) {
             ModelState.Ready -> AssistantText.READY to null
+            ModelState.NeedsKey -> AssistantText.CLOUD_NO_KEY to null
             ModelState.Missing -> (if (hasRoom) AssistantText.MISSING else AssistantText.NO_ROOM) to (if (hasRoom) AssistantText.DOWNLOAD else null)
             ModelState.Waiting -> AssistantText.WAITING to null
             is ModelState.Downloading -> AssistantText.downloading(model.bytes, model.total) to null
