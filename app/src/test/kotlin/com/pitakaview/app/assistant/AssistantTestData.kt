@@ -70,7 +70,8 @@ class AssistantTestData {
     }
 
     private suspend fun spend(centavos: Long, category: Long, wallet: Long, on: LocalDate, note: String? = null) {
-        ledger.add(
+        // Put straight into the table: the ledger's own door refuses an entry by hand that takes a wallet below zero (2026-12-03).
+        db.transactionDao().insert(
             TransactionEntity(
                 purpose = TxPurpose.EXPENSE, amountCentavos = centavos, occurredOn = on,
                 fromWalletId = wallet, categoryId = category, note = note, createdAt = now,

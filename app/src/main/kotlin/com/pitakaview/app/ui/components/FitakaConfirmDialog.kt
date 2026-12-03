@@ -55,9 +55,26 @@ fun FitakaConfirmDialog(
     onDismiss: () -> Unit,
     enabled: Boolean = true,
 ) {
+    CardOverScreen(onDismissRequest = { if (enabled) onDismiss() }) {
+        ConfirmCard(title, lines, confirmLabel, dismissLabel, onConfirm, onDismiss, enabled)
+    }
+}
+
+/**
+ * Something the owner has to be told before going on, with one answer, as the same card over the whole screen
+ * (owner, 2026-12-03: "add an info modal"). Back, a tap outside it and [okLabel] all close it.
+ */
+@Composable
+fun FitakaInfoDialog(title: String, lines: List<String>, onDismiss: () -> Unit, okLabel: String = "OK") {
+    CardOverScreen(onDismissRequest = onDismiss) { InfoCard(title, lines, okLabel, onDismiss) }
+}
+
+/** The window both cards sit in: over the whole screen, dimmed and blurred behind, the card arriving with a small pop. */
+@Composable
+private fun CardOverScreen(onDismissRequest: () -> Unit, card: @Composable () -> Unit) {
     // Not while the app is locked: this is a window above the lock screen.
     if (LocalAppLocked.current) return
-    Dialog(onDismissRequest = { if (enabled) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = onDismissRequest, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         BlurWhatIsBehind()
         // The card arrives with a small pop, not all at once.
         val arrived = remember { Animatable(0f) }
@@ -70,7 +87,25 @@ fun FitakaConfirmDialog(
                 alpha = arrived.value.coerceIn(0f, 1f)
             },
         ) {
-            ConfirmCard(title, lines, confirmLabel, dismissLabel, onConfirm, onDismiss, enabled)
+            card()
+        }
+    }
+}
+
+/** The telling card itself, apart from the dialog around it, so a screenshot test can draw it. */
+@Composable
+internal fun InfoCard(title: String, lines: List<String>, okLabel: String, onDismiss: () -> Unit) {
+    val c = FitakaTheme.colors
+    val type = MaterialTheme.typography
+    // Never see-through, for the reason ConfirmCard gives: its words must be plain to read over anything.
+    val style = LocalUiStyle.current
+    CompositionLocalProvider(LocalUiStyle provides if (style == UiStyle.GLASSY) UiStyle.PLAIN else style) {
+        FitakaCard(Modifier.fillMaxWidth()) {
+            Text(title, style = type.titleMedium, color = c.ink, modifier = Modifier.semantics { heading() })
+            Spacer(Modifier.height(4.dp))
+            lines.forEach { Text(it, style = type.bodyMedium, color = c.ink) }
+            Spacer(Modifier.height(16.dp))
+            FitakaButton(okLabel, onClick = onDismiss, modifier = Modifier.fillMaxWidth(), style = FitakaButtonStyle.Primary)
         }
     }
 }

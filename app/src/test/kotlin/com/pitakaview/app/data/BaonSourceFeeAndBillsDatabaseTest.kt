@@ -80,9 +80,13 @@ class BaonSourceFeeAndBillsDatabaseTest {
     private fun transfer(pesos: Long, from: Long = bank, to: Long = cash) =
         TransactionEntity(purpose = TxPurpose.TRANSFER, amountCentavos = pesos * 100, occurredOn = day, fromWalletId = from, toWalletId = to, createdAt = now)
 
+    /** ₱20,000.00 of salary into MariBank: what the moves below are made from (no wallet goes below zero by hand). */
+    private suspend fun payday() =
+        ledger.add(TransactionEntity(purpose = TxPurpose.INCOME, amountCentavos = 2_000_000, occurredOn = day, toWalletId = bank, categoryId = salary, createdAt = now))
+
     @Test
     fun baonTakenFromAWalletMovesOrSetsAsideAndIsNotCountedAsMoneyInAgain() = runBlocking {
-        ledger.add(TransactionEntity(purpose = TxPurpose.INCOME, amountCentavos = 2_000_000, occurredOn = day, toWalletId = bank, categoryId = salary, createdAt = now))
+        payday()
 
         ledger.add(baonRow("3000", into = cash, from = bank))
         assertEquals("out of the salary wallet, into the other", mapOf("Cash" to 300_000L, "MariBank" to 1_700_000L), balances())
@@ -116,13 +120,14 @@ class BaonSourceFeeAndBillsDatabaseTest {
 
     @Test
     fun aFeeIsItsOwnSpendingEntryOutOfTheWalletTheMoneyLeavesUnderOneFeesCategory() = runBlocking {
+        payday()
         val id = ledger.addWithFee(transfer(1_000), 1_500, TransferFee.note("MariBank", "Cash"), now)
-        assertEquals("the amount arrives whole; the fee is on top", mapOf("Cash" to 100_000L, "MariBank" to -101_500L), balances())
+        assertEquals("the amount arrives whole; the fee is on top", mapOf("Cash" to 100_000L, "MariBank" to 2_000_000L - 101_500), balances())
         assertEquals(TxPurpose.TRANSFER, db.transactionDao().get(id)?.purpose)
 
         // Baon moved between two wallets with a fee: the same.
         ledger.addWithFee(baonRow("500", into = cash, from = bank), 1_000, TransferFee.note("MariBank", "Cash"), now)
-        assertEquals(mapOf("Cash" to 150_000L, "MariBank" to -152_500L), balances())
+        assertEquals(mapOf("Cash" to 150_000L, "MariBank" to 2_000_000L - 152_500), balances())
 
         val fees = db.categoryDao().observeAll(CategoryKind.EXPENSE).first()
         assertEquals("the category is made once, for spending", listOf(TransferFee.CATEGORY), fees.map { it.name })
@@ -135,6 +140,7 @@ class BaonSourceFeeAndBillsDatabaseTest {
 
     @Test
     fun aFeesCategoryAlreadyThereIsUsedAndARefusedMoveStoresNothing() = runBlocking {
+        payday()
         val mine = db.categoryDao().insert(CategoryEntity(name = "fees", kind = CategoryKind.EXPENSE, iconKey = "other", sortOrder = 3))
         ledger.addWithFee(transfer(1_000), 1_500, "a fee", now)
         val fee = db.transactionDao().observeBetween(day, day).first().single { it.purpose == TxPurpose.EXPENSE }
@@ -154,6 +160,7 @@ class BaonSourceFeeAndBillsDatabaseTest {
     fun aNewFeesCategoryGoesAfterTheOwnersOthers() = runBlocking {
         db.categoryDao().insert(CategoryEntity(name = "Food", kind = CategoryKind.EXPENSE, iconKey = "food", sortOrder = 0))
         db.categoryDao().insert(CategoryEntity(name = "Other", kind = CategoryKind.EXPENSE, iconKey = "other", sortOrder = 9))
+        payday()
         ledger.addWithFee(transfer(1_000), 1_500, "a fee", now)
         assertEquals(listOf("Food", "Other", "Fees"), db.categoryDao().observeActive(CategoryKind.EXPENSE).first().map { it.name })
     }

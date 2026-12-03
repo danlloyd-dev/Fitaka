@@ -48,7 +48,8 @@ class UtangIponBaonPhoneFlowTest : FlowTestBase() {
             ),
         )
         val target = MoveTarget(TxPurpose.LOAN_PAYMENT, loanId = loanId, loanDirection = LoanDirection.I_OWE)
-        container.ledger.add(MoveFormLogic.toTransaction(MoveForm("2000", cashId(), today()), target, null, Instant.now()))
+        // Put straight into the table: the ledger's own door refuses an entry by hand that takes a wallet below zero (2026-12-03).
+        container.database.transactionDao().insert(MoveFormLogic.toTransaction(MoveForm("2000", cashId(), today()), target, null, Instant.now()))
         loanId
     }
 

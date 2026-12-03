@@ -33,6 +33,7 @@ import com.pitakaview.app.domain.EntryFormLogic
 import com.pitakaview.app.domain.EntryKind
 import com.pitakaview.app.domain.EntryProblem
 import com.pitakaview.app.domain.TransferFee
+import com.pitakaview.app.domain.WalletShortException
 import com.pitakaview.app.domain.isOwnMove
 import com.pitakaview.app.ui.OneAtATime
 import java.time.Instant
@@ -283,6 +284,10 @@ class EntryEditorViewModel(
                     was.purpose.isOwnMove -> ledger.updateHalf(was, tx).let { tx.id }
                     else -> ledger.update(tx).let { tx.id }
                 }
+            } catch (e: WalletShortException) {
+                // The wallet does not hold enough: nothing was saved, and the pop-up says to choose another.
+                walletShort = e
+                return@launch false
             } catch (e: IllegalArgumentException) {
                 // The ledger refused the row. Say so instead of closing as if it had been saved.
                 saveError = "This entry could not be saved: ${e.message}"
@@ -296,11 +301,25 @@ class EntryEditorViewModel(
         }
     }
 
+    /** Set when a Save or a Delete was refused because it would take a wallet below zero: the screen says so in a pop-up. */
+    var walletShort by mutableStateOf<WalletShortException?>(null)
+        private set
+
+    fun dismissWalletShort() {
+        walletShort = null
+    }
+
     fun delete() {
         val tx = existing ?: return
         viewModelScope.launch {
             // Its pictures' rows go with it; their files are deleted once the entry is gone.
-            val pictures = ledger.delete(tx)
+            val pictures = try {
+                ledger.delete(tx)
+            } catch (e: WalletShortException) {
+                // Money in that has since been used: taking it away would leave its wallet below zero. Nothing was removed.
+                walletShort = e
+                return@launch
+            }
             receiptStore?.deleteFiles(pictures)
             done = true
         }

@@ -60,6 +60,9 @@ class LockHidesQuestionsTest {
         runBlocking {
             container.settings.setOnboardingDone()
             container.settings.setLockOn(true)
+            // The expense typed in these tests is paid from Cash, and no wallet goes below zero by hand (2026-12-03).
+            val wallets = container.database.walletDao()
+            wallets.update(wallets.all().first().copy(openingBalanceCentavos = 100_000))
         }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitFor("Your whole wallet")

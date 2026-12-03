@@ -183,6 +183,7 @@ class ReviewBugsFlowTest : FlowTestBase() {
     @Test
     fun aGoalsWalletIsFixedOnceSomethingIsSavedIntoIt() {
         start()
+        fund(50_000) // Cash holds the ₱500.00 saved out of it below
         val mari = runBlocking { container.database.walletDao().insert(WalletEntity(name = "MariBank", type = WalletType.BANK, createdAt = Instant.now())) }
         val goal = runBlocking { container.database.savingsGoalDao().insert(SavingsGoalEntity(name = "Laptop", walletId = mari, createdAt = Instant.now())) }
 

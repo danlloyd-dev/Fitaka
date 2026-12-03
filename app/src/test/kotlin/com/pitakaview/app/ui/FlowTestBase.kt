@@ -32,6 +32,7 @@ import com.pitakaview.app.ui.navigation.FitakaRoot
 import com.pitakaview.app.ui.theme.FitakaTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Rule
 import java.time.Instant
 import java.time.LocalDate
@@ -122,16 +123,36 @@ abstract class FlowTestBase {
     /** An icon button, by what a screen reader calls it. */
     protected fun tapDescribed(description: String): SemanticsNodeInteraction = rule.onNodeWithContentDescription(description).performClick()
 
-    /** Saves an expense from Cash straight into the ledger, for tests that are not about typing it in. */
+    /**
+     * Puts an expense from Cash straight into the ledger's table, for tests that are not about typing it in. Not
+     * through the ledger's own door: since 2026-12-03 that refuses an entry made by hand that takes a wallet below
+     * zero, and these tests' Cash starts with nothing (it is left below zero here, as a statement brought in may).
+     */
     protected fun addExpense(centavos: Long, category: String = "Food", note: String? = null, on: LocalDate = today()) = runBlocking {
-        val cash = wallets().first { it.wallet.name == "Cash" }.wallet.id
-        val categoryId = container.database.categoryDao().observeActive(CategoryKind.EXPENSE).first().first { it.name == category }.id
-        container.ledger.add(
+        // Some tests call this before start(), while the app is still putting its first-run data in (the Cash wallet
+        // and the starter categories, in the background). It waits for them: taking them as there already made a
+        // fresh-copy run fail with "no element matching" (2026-12-03).
+        val cash = withTimeout(10_000) {
+            container.database.walletDao().observeAllWithBalance().first { rows -> rows.any { it.wallet.name == "Cash" } }
+        }.first { it.wallet.name == "Cash" }.wallet.id
+        val categoryId = withTimeout(10_000) {
+            container.database.categoryDao().observeActive(CategoryKind.EXPENSE).first { rows -> rows.any { it.name == category } }
+        }.first { it.name == category }.id
+        container.database.transactionDao().insert(
             TransactionEntity(
                 purpose = TxPurpose.EXPENSE, amountCentavos = centavos, occurredOn = on,
                 fromWalletId = cash, categoryId = categoryId, note = note, createdAt = Instant.now(),
             ),
         )
+    }
+
+    /**
+     * Gives a wallet [centavos] as its starting balance (no entry), for a test that then pays out of it by hand: no
+     * wallet goes below zero that way (owner, 2026-12-03).
+     */
+    protected fun fund(centavos: Long, wallet: String = "Cash") = runBlocking {
+        val dao = container.database.walletDao()
+        dao.update(dao.all().first { it.name == wallet }.copy(openingBalanceCentavos = centavos))
     }
 
     protected fun paydays() = runBlocking { container.database.payScheduleDao().observeActive().first() }

@@ -29,6 +29,7 @@ class MoneyFlowTest : FlowTestBase() {
     @Test
     fun addEditAndDeleteAnExpense() {
         start()
+        fund(100_000) // Cash holds ₱1,000.00: no wallet goes below zero by hand (2026-12-03)
         tapButton("Add transaction")
         waitFor("Food")
         field(0).performTextInput("250")
@@ -42,7 +43,7 @@ class MoneyFlowTest : FlowTestBase() {
         assertEquals(25_000L, saved.amountCentavos)
         assertEquals("Food", saved.categoryName)
         assertEquals("Cash", saved.fromWalletName)
-        assertEquals(-25_000L, wallets().single().balanceCentavos)
+        assertEquals(75_000L, wallets().single().balanceCentavos)
 
         // Edit it from Recent.
         tapButton("Food")
@@ -60,7 +61,7 @@ class MoneyFlowTest : FlowTestBase() {
         tapButton("Yes, delete")
         waitFor("No entries yet")
         assertTrue(entries().isEmpty())
-        assertEquals(0L, wallets().single().balanceCentavos)
+        assertEquals("all of it is back", 100_000L, wallets().single().balanceCentavos)
     }
 
     @Test
@@ -96,6 +97,7 @@ class MoneyFlowTest : FlowTestBase() {
     @Test
     fun addAWalletThenMoveMoneyIntoIt() {
         start()
+        fund(50_000) // Cash holds the ₱500.00 that is moved out of it below
         rule.onNodeWithContentDescription("Settings").performClick()
         tapButton("Wallets")
         waitFor("Where your money sits")
@@ -126,7 +128,7 @@ class MoneyFlowTest : FlowTestBase() {
         assertEquals(TxPurpose.TRANSFER, moved.purpose)
         assertEquals(50_000L, moved.amountCentavos)
         assertEquals(setOf("Cash", "GCash"), setOf(moved.fromWalletName, moved.toWalletName))
-        assertEquals("total unchanged by a transfer", 150_000L, wallets().sumOf { it.balanceCentavos })
+        assertEquals("total unchanged by a transfer", 200_000L, wallets().sumOf { it.balanceCentavos })
     }
 
     @Test

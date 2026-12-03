@@ -234,6 +234,7 @@ class UtangIponBaonFlowTest : FlowTestBase() {
     @Test
     fun baonGivenCountsAgainstWhatWasPlanned() {
         start()
+        fund(20_000) // Cash holds ₱200.00 to give from
         runBlocking {
             container.database.baonDao().insert(
                 BaonEntity(name = "Bunso", direction = BaonDirection.GIVE, amountCentavos = 20_000, period = BaonPeriod.DAILY, startDate = today(), createdAt = Instant.now()),
@@ -245,7 +246,7 @@ class UtangIponBaonFlowTest : FlowTestBase() {
         waitFor("Baon given")
         field(0).performTextReplacement("150")
         tapButton("Save")
-        rule.waitUntil(10_000) { cashBalance() == -15_000L }
+        rule.waitUntil(10_000) { cashBalance() == 5_000L }
         waitFor("Add a baon") // back on the Baon tab
         assertTrue("given so far today", shows("₱150.00"))
     }

@@ -4,7 +4,6 @@ import androidx.compose.ui.text.font.FontWeight
 import com.pitakaview.app.data.db.entity.LoanEntity
 import com.pitakaview.app.data.db.entity.TransactionEntity
 import com.pitakaview.app.data.prefs.AssistantLanguage
-import com.pitakaview.app.data.repo.LedgerRepository
 import com.pitakaview.app.domain.LoanDirection
 import com.pitakaview.app.domain.TxPurpose
 import com.pitakaview.app.ui.assistant.AnswerBlock
@@ -27,7 +26,6 @@ import org.junit.Test
 class AdviceToolsTest {
     private val data = AssistantTestData()
     private val tools = data.tools()
-    private val ledger = LedgerRepository(data.db)
     private val now = Instant.parse("2026-11-30T02:00:00Z")
 
     @After
@@ -40,7 +38,8 @@ class AdviceToolsTest {
      * has nothing, so it is left out). The test data already has ₱500.00 of Food and ₱100.00 of Transport in October.
      */
     private fun usualMonth() = runBlocking {
-        suspend fun add(purpose: TxPurpose, centavos: Long, category: Long, on: LocalDate) = ledger.add(
+        // Put straight into the table: the ledger's own door refuses an entry by hand that takes a wallet below zero (2026-12-03).
+        suspend fun add(purpose: TxPurpose, centavos: Long, category: Long, on: LocalDate) = data.db.transactionDao().insert(
             TransactionEntity(
                 purpose = purpose, amountCentavos = centavos, occurredOn = on, categoryId = category, createdAt = now,
                 fromWalletId = if (purpose == TxPurpose.EXPENSE) data.cash else null,

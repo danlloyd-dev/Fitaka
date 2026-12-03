@@ -33,6 +33,7 @@ class KinsenasPhoneFlowTest : FlowTestBase() {
     @Test
     fun payAllIsReachableAboveTheTabBarAndItsQuestionToo() {
         start()
+        fund(300_000) // Cash holds what Pay all takes
         addPaydayDueToday()
         runBlocking {
             container.database.loanDao().insert(

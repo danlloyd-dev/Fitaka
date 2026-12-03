@@ -221,9 +221,10 @@ class OwnMovesDatabaseTest {
         // In the wallet being imported into: never its own other half.
         ledger.add(TransactionEntity(purpose = INCOME, amountCentavos = 500_000, occurredOn = nov3, toWalletId = mari, categoryId = otherIncome, createdAt = now))
         // A move typed in as one entry is a move already.
-        ledger.add(TransactionEntity(purpose = TRANSFER, amountCentavos = 500_000, occurredOn = nov3, fromWalletId = gcash, toWalletId = mari, createdAt = now))
+        // Put straight into the table: the ledger's own door refuses an entry by hand that takes a wallet below zero (2026-12-03).
+        db.transactionDao().insert(TransactionEntity(purpose = TRANSFER, amountCentavos = 500_000, occurredOn = nov3, fromWalletId = gcash, toWalletId = mari, createdAt = now))
         // Outside the days asked for.
-        ledger.add(out(500_000, nov3.minusDays(5), "long-before", batch = null))
+        db.transactionDao().insert(out(500_000, nov3.minusDays(5), "long-before", batch = null))
 
         val offered = db.transactionDao().ownMoveCandidates(mari, nov3.minusDays(1), nov4.plusDays(1), EXPENSE, INCOME)
         assertEquals(listOf("GCash", "GCash"), offered.map { it.walletName })

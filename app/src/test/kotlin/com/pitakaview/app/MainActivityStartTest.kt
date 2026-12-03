@@ -209,7 +209,8 @@ class MainActivityStartTest {
         runBlocking {
             val cash = container.database.walletDao().all().single().id
             val food = container.database.categoryDao().observeActive(CategoryKind.EXPENSE).first().first().id
-            container.ledger.add(
+            // Put straight into the table: the ledger's own door refuses an entry by hand that takes a wallet below zero (2026-12-03).
+            container.database.transactionDao().insert(
                 TransactionEntity(purpose = TxPurpose.EXPENSE, amountCentavos = 5_000, occurredOn = LocalDate.now(), fromWalletId = cash, categoryId = food, createdAt = Instant.now()),
             )
         }

@@ -112,6 +112,7 @@ class ScreenshotFlowTest : FlowTestBase() {
     @Test
     fun aPictureIsKeptWithANewEntryAndGoesWithIt() {
         start()
+        fund(100_000) // Cash holds what is spent below
         tapButton("Add transaction")
         field(0).performTextInput("150")
         rule.onNode(hasText("Food") and isSelectable()).performClick()
@@ -333,6 +334,7 @@ class ScreenshotFlowTest : FlowTestBase() {
         assistantReady()
         brain.imageAnswer = { """{"kind":"spending","amount":1250.50,"what":"Jollibee","app":"Cash"}""" }
         start()
+        fund(200_000) // Cash holds the ₱1,250.50 on the receipt
         tapButton("Add transaction")
         waitFor(READ_SCREENSHOT)
         tapButton(READ_SCREENSHOT)

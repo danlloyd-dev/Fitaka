@@ -45,7 +45,8 @@ class PhoneSizeFlowTest : FlowTestBase() {
         runBlocking {
             val cash = wallets().single().wallet.id
             val food = container.database.categoryDao().observeActive(CategoryKind.EXPENSE).first().first { it.name == "Food" }.id
-            container.ledger.add(
+            // Put straight into the table: the ledger's own door refuses an entry by hand that takes a wallet below zero (2026-12-03).
+            container.database.transactionDao().insert(
                 TransactionEntity(
                     purpose = TxPurpose.EXPENSE, amountCentavos = 25_000, occurredOn = container.dayClock.today.value,
                     fromWalletId = cash, categoryId = food, createdAt = Instant.now(),
@@ -71,6 +72,7 @@ class PhoneSizeFlowTest : FlowTestBase() {
     @Test
     fun quickEntryNeedsNoScrolling() {
         start()
+        fund(100_000) // Cash holds what is spent below
         tapButton("Add transaction")
         waitFor("Food")
         field(0).performTextInput("250")

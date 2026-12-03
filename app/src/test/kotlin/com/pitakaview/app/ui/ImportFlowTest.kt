@@ -220,7 +220,7 @@ class ImportFlowTest : FlowTestBase() {
         // file imported twice at once would do this). The database refuses a second copy of it.
         runBlocking {
             val food = container.database.categoryDao().observeActive(CategoryKind.EXPENSE).first().first().id
-            container.ledger.add(
+            container.database.transactionDao().insert(
                 TransactionEntity(
                     purpose = TxPurpose.EXPENSE, amountCentavos = 25_000, occurredOn = LocalDate.of(2026, 11, 3), fromWalletId = cashId(),
                     categoryId = food, externalRef = "CSV:${cashId()}:R1:out:25000", createdAt = Instant.now(),

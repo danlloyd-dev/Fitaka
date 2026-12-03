@@ -96,6 +96,7 @@ class TakenFromFeeAndBillsFlowTest : FlowTestBase() {
     @Test
     fun aTransferCanCarryAFeeThatIsItsOwnSpendingEntry() {
         start()
+        fund(200_000) // Cash holds ₱2,000.00 to move from
         addBank(1_000_000)
         waitFor("MariBank")
         tapButton("Add transaction")
@@ -114,7 +115,7 @@ class TakenFromFeeAndBillsFlowTest : FlowTestBase() {
             listOf(1_500L, TransferFee.CATEGORY, "Cash", "Transfer fee, Cash to MariBank"),
             listOf(fee.amountCentavos, fee.categoryName, fee.fromWalletName, fee.note),
         )
-        assertEquals("the amount and the fee left the From wallet", -101_500L, cashBalance())
+        assertEquals("the amount and the fee left the From wallet", 200_000L - 101_500, cashBalance())
         assertEquals("the amount arrived whole", 1_100_000L, balance("MariBank"))
         assertEquals("only the fee is money out", 1_500L, monthTotals().single { it.purpose == TxPurpose.EXPENSE }.totalCentavos)
     }

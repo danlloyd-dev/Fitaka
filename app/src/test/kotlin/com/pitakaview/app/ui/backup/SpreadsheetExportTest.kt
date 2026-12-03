@@ -13,7 +13,6 @@ import com.pitakaview.app.data.db.entity.SavingsGoalEntity
 import com.pitakaview.app.data.db.entity.TransactionEntity
 import com.pitakaview.app.data.db.entity.WalletEntity
 import com.pitakaview.app.data.prefs.SettingsRepository
-import com.pitakaview.app.data.repo.LedgerRepository
 import com.pitakaview.app.domain.CategoryKind
 import com.pitakaview.app.domain.LoanDirection
 import com.pitakaview.app.domain.PayFrequency
@@ -85,14 +84,14 @@ class SpreadsheetExportTest {
             LoanEntity(direction = LoanDirection.I_OWE, counterparty = "Tita Baby", principalCentavos = 1_000_000, totalPayableCentavos = 1_000_000, startDate = day(1), createdAt = at),
         )
         val goal = db.savingsGoalDao().insert(SavingsGoalEntity(name = "Laptop", createdAt = at))
-        val ledger = LedgerRepository(db)
+        // Put straight into the table: the ledger's own door refuses an entry by hand that takes a wallet below zero (2026-12-03).
         fun row(purpose: TxPurpose, amount: Long, on: Int, from: Long? = null, to: Long? = null) =
             TransactionEntity(purpose = purpose, amountCentavos = amount, occurredOn = day(on), fromWalletId = from, toWalletId = to, createdAt = at)
-        ledger.add(row(TxPurpose.LOAN_PAYMENT, 200_000, on = 20, from = cash).copy(loanId = loan))
-        ledger.add(row(TxPurpose.INCOME, 1_500_000, on = 15, to = gcash).copy(categoryId = salary, payScheduleId = payday))
-        ledger.add(row(TxPurpose.EXPENSE, 25_000, on = 26, from = cash).copy(categoryId = food, note = "lunch, with Tita"))
-        ledger.add(row(TxPurpose.SAVINGS_DEPOSIT, 50_000, on = 16, from = gcash, to = gcash).copy(goalId = goal))
-        ledger.add(row(TxPurpose.TRANSFER, 30_000, on = 16, from = gcash, to = cash))
+        db.transactionDao().insert(row(TxPurpose.LOAN_PAYMENT, 200_000, on = 20, from = cash).copy(loanId = loan))
+        db.transactionDao().insert(row(TxPurpose.INCOME, 1_500_000, on = 15, to = gcash).copy(categoryId = salary, payScheduleId = payday))
+        db.transactionDao().insert(row(TxPurpose.EXPENSE, 25_000, on = 26, from = cash).copy(categoryId = food, note = "lunch, with Tita"))
+        db.transactionDao().insert(row(TxPurpose.SAVINGS_DEPOSIT, 50_000, on = 16, from = gcash, to = gcash).copy(goalId = goal))
+        db.transactionDao().insert(row(TxPurpose.TRANSFER, 30_000, on = 16, from = gcash, to = cash))
         Unit
     }
 

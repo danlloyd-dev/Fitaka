@@ -59,6 +59,8 @@ import com.pitakaview.app.domain.LoanPlan
 import com.pitakaview.app.domain.LoanProblem
 import com.pitakaview.app.domain.MonthlyBills
 import com.pitakaview.app.domain.Peso
+import com.pitakaview.app.domain.WalletShortException
+import com.pitakaview.app.ui.components.WalletShortDialog
 import com.pitakaview.app.ui.OneAtATime
 import com.pitakaview.app.ui.components.DateChoice
 import com.pitakaview.app.ui.components.FitakaButton
@@ -389,24 +391,38 @@ class LoanEditorViewModel(
         saving.launch(viewModelScope) {
             val current = existing
             val group = platform.text.toString()
-            val id = if (current == null && form.plan == LoanPlan.EACH_MONTH) {
-                // One bill per month, in one step, together under the platform typed or, with none, under who they are from.
-                // The form's pictures go with the first bill.
-                ledger.addBills(MonthlyBills.bills(form, now()), platform = group.ifBlank { form.who }, now = now()).first()
-            } else {
-                val loan = LoanFormLogic.toEntity(form, current, now())
-                if (current == null) {
-                    ledger.addLoan(loan, platform = group, now = now()) { id -> LoanFormLogic.startRow(form, id, now()) }
+            val id = try {
+                if (current == null && form.plan == LoanPlan.EACH_MONTH) {
+                    // One bill per month, in one step, together under the platform typed or, with none, under who they are from.
+                    // The form's pictures go with the first bill.
+                    ledger.addBills(MonthlyBills.bills(form, now()), platform = group.ifBlank { form.who }, now = now()).first()
                 } else {
-                    ledger.updateLoan(loan, platform = group, now = now())
-                    loan.id
+                    val loan = LoanFormLogic.toEntity(form, current, now())
+                    if (current == null) {
+                        ledger.addLoan(loan, platform = group, now = now()) { id -> LoanFormLogic.startRow(form, id, now()) }
+                    } else {
+                        ledger.updateLoan(loan, platform = group, now = now())
+                        loan.id
+                    }
                 }
+            } catch (e: WalletShortException) {
+                // Money lent comes out of a wallet that holds less: nothing was saved, and the pop-up says to choose another.
+                walletShort = e
+                return@launch false
             }
             pictures.draft.commit(ReceiptOwner.Loan(id))
             offerId?.let(onOfferSaved)
             done = true
             true
         }
+    }
+
+    /** Set when a Save was refused because the money lent would take its wallet below zero: the screen says so in a pop-up. */
+    var walletShort by mutableStateOf<WalletShortException?>(null)
+        private set
+
+    fun dismissWalletShort() {
+        walletShort = null
     }
 
     /** Marks the loan settled although money is left on it (forgiven, written off), or undoes that. */
@@ -515,6 +531,8 @@ fun LoanEditorRoute(loanId: Long?, onDone: () -> Unit, draft: LoanDraft? = null)
         Box(Modifier.fillMaxSize().background(FitakaTheme.colors.background))
         return
     }
+    // Not saved: the wallet the money lent comes out of holds less. Said over the form, which stays as it was typed.
+    WalletShortDialog(vm.walletShort, vm::dismissWalletShort)
     LoanEditorContent(
         ui = LoanEditorUi(
             refusedSaves = vm.refusedSaves,

@@ -35,6 +35,7 @@ class TapTwiceFlowTest : FlowTestBase() {
 
     private fun fillAnExpense() {
         start()
+        fund(100_000) // Cash holds ₱1,000.00: no wallet goes below zero by hand (2026-12-03)
         tapButton("Add transaction")
         waitFor("Food")
         field(0).performTextInput("250")
@@ -56,7 +57,7 @@ class TapTwiceFlowTest : FlowTestBase() {
         }
         settle()
         assertEquals("one expense was typed, one is stored", 1, entries().size)
-        assertEquals(-25_000L, cashBalance())
+        assertEquals("₱250.00 left Cash once", 75_000L, cashBalance())
     }
 
     @Test
@@ -80,7 +81,7 @@ class TapTwiceFlowTest : FlowTestBase() {
         settle()
         assertTrue("the second tap did land on the Save of the screen that was leaving", tappedWhileLeaving)
         assertEquals(1, entries().size)
-        assertEquals(-25_000L, cashBalance())
+        assertEquals("₱250.00 left Cash once", 75_000L, cashBalance())
     }
 
     @Test

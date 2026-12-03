@@ -42,7 +42,17 @@ class ChatStore(private val dir: File) {
     /** The past chats, newest first; null until first read ([refresh]). */
     val chats: StateFlow<List<ChatSummary>?> get() = list
 
-    suspend fun refresh() = lock.withLock { list.value = readAll().map { it.summary() } }
+    /**
+     * One change to the chats' files, under [lock], all of it off the caller's thread: the lock is taken and given
+     * back there too. Until 2026-12-03 the lock was taken on the caller's thread and given back on it once the file
+     * was written. A save started by the screen so held it until the main thread ran again, and anything that kept
+     * the main thread waiting for the lock meanwhile (the tests' clean-up, deleting every chat) stood still with it
+     * for good: a full test run stopped that way, seen in a thread dump. [refresh] also read every chat's file on
+     * the caller's thread.
+     */
+    private suspend fun <T> locked(change: () -> T): T = withContext(Dispatchers.IO) { lock.withLock { change() } }
+
+    suspend fun refresh() = locked { list.value = readAll().map { it.summary() } }
 
     suspend fun load(id: Long): SavedChat? = withContext(Dispatchers.IO) { read(file(id)) }
 
@@ -53,30 +63,26 @@ class ChatStore(private val dir: File) {
             .firstNotNullOfOrNull { f -> read(f)?.id }
     }
 
-    suspend fun save(chat: SavedChat) = lock.withLock {
-        withContext(Dispatchers.IO) {
-            dir.mkdirs()
-            val temp = File(dir, "${chat.id}.json.new")
-            temp.writeText(json.encodeToString(SavedChat.serializer(), chat))
-            if (!temp.renameTo(file(chat.id))) {
-                temp.delete()
-                error("The chat could not be saved")
-            }
+    suspend fun save(chat: SavedChat) = locked {
+        dir.mkdirs()
+        val temp = File(dir, "${chat.id}.json.new")
+        temp.writeText(json.encodeToString(SavedChat.serializer(), chat))
+        if (!temp.renameTo(file(chat.id))) {
+            temp.delete()
+            error("The chat could not be saved")
         }
         list.value = (list.value.orEmpty().filter { it.id != chat.id } + chat.summary()).sortedByDescending { it.updatedAt }
     }
 
     /** Deletes a chat and the screenshots kept with it. */
-    suspend fun delete(id: Long) = lock.withLock {
-        withContext(Dispatchers.IO) {
-            read(file(id))?.let(::deletePictures)
-            file(id).delete()
-        }
+    suspend fun delete(id: Long) = locked {
+        read(file(id))?.let(::deletePictures)
+        file(id).delete()
         list.value = list.value.orEmpty().filter { it.id != id }
     }
 
-    suspend fun deleteAll() = lock.withLock {
-        withContext(Dispatchers.IO) { dir.deleteRecursively() }
+    suspend fun deleteAll() = locked {
+        dir.deleteRecursively()
         list.value = emptyList()
     }
 

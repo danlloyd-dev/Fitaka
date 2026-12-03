@@ -16,6 +16,7 @@ import com.pitakaview.app.data.db.entity.LoanEntity
 import com.pitakaview.app.data.repo.KINSENAS_NOTE
 import com.pitakaview.app.domain.LoanDirection
 import com.pitakaview.app.domain.TxPurpose
+import com.pitakaview.app.domain.WalletShortText
 import com.pitakaview.app.ui.sections.FROM_WHICH_PAY
 import com.pitakaview.app.ui.sections.payChipLabel
 import com.pitakaview.app.ui.utang.MOVE_BACK_TAG
@@ -57,8 +58,10 @@ class KinsenasFlowTest : FlowTestBase() {
 
     private fun payments() = runBlocking { container.database.transactionDao().observeRecent(20).first() }.filter { it.purpose == TxPurpose.LOAN_PAYMENT }
 
-    private fun onUtangWithTwoLoans(): Pair<Long, Long> {
+    /** [cash]: what Cash holds to pay from (no wallet goes below zero by hand, 2026-12-03). */
+    private fun onUtangWithTwoLoans(cash: Long = 1_000_000): Pair<Long, Long> {
         start()
+        fund(cash)
         addPaydayDueToday()
         val now = addLoan("Pag-IBIG", dueInDays = 0)
         val later = addLoan("GLoan", dueInDays = 10)
@@ -70,7 +73,7 @@ class KinsenasFlowTest : FlowTestBase() {
 
     @Test
     fun aLaterPaymentIsMovedInAndBackThenAllIsPaidFromOneWalletUnderThePay() {
-        val (now, later) = onUtangWithTwoLoans()
+        val (now, later) = onUtangWithTwoLoans(cash = 0)
         assertTrue("due today: this kinsenas", shows("Pag-IBIG"))
         assertTrue(shows("Pay ahead from this pay"))
 
@@ -85,9 +88,22 @@ class KinsenasFlowTest : FlowTestBase() {
         waitFor(payAllLabel(600_000))
 
         // Pay all, asked first, from Cash (where the pay lands), filed under today's pay.
-        rule.onNode(hasText(payAllLabel(600_000)) and hasClickAction()).performScrollTo().performClick()
-        waitFor("Pay this kinsenas?")
-        rule.onNode(hasText(payAllLabel(600_000)) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+        fun payAll() {
+            rule.onNode(hasText(payAllLabel(600_000)) and hasClickAction()).performScrollTo().performClick()
+            waitFor("Pay this kinsenas?")
+            rule.onNode(hasText(payAllLabel(600_000)) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+        }
+        // Cash holds nothing yet: none of it is paid, and the pop-up says what Cash has and what this needs.
+        payAll()
+        waitFor("Not enough in Cash")
+        assertTrue(shows("Cash has nothing left."))
+        assertTrue(shows("This needs ₱6,000.00."))
+        assertTrue("not one of the two was paid", payments().isEmpty())
+        tapButton(WalletShortText.OK)
+        rule.waitUntil(5_000) { !shows("Not enough in Cash") }
+        // With the pay in Cash, the same tap pays both.
+        fund(600_000)
+        payAll()
         rule.waitUntil(10_000) { payments().size == 2 }
         val made = runBlocking { payments().map { container.database.transactionDao().get(it.id)!! } }
         assertTrue(made.all { it.kinsenasDay == today() && it.fromWalletId == cashId() && it.note == KINSENAS_NOTE && it.amountCentavos == 300_000L })

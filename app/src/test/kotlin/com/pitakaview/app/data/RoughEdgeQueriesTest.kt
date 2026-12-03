@@ -48,13 +48,14 @@ class RoughEdgeQueriesTest {
     @After
     fun close() = db.close()
 
+    // Put straight into the table: the ledger's own door refuses an entry by hand that takes a wallet below zero (2026-12-03).
     private suspend fun expense(amount: Long, on: LocalDate, note: String? = null) =
-        ledger.add(TransactionEntity(purpose = TxPurpose.EXPENSE, amountCentavos = amount, occurredOn = on, fromWalletId = cash, categoryId = food, note = note, createdAt = now))
+        db.transactionDao().insert(TransactionEntity(purpose = TxPurpose.EXPENSE, amountCentavos = amount, occurredOn = on, fromWalletId = cash, categoryId = food, note = note, createdAt = now))
 
     @Test
     fun everyListOfEntriesCarriesTheCategorysIconAndNoneForAnEntryWithoutACategory() = runBlocking {
         val lunch = expense(12_500, nov(20), note = "lugaw")
-        val move = ledger.add(TransactionEntity(purpose = TxPurpose.TRANSFER, amountCentavos = 50_000, occurredOn = nov(21), fromWalletId = cash, toWalletId = gcash, createdAt = now))
+        val move = db.transactionDao().insert(TransactionEntity(purpose = TxPurpose.TRANSFER, amountCentavos = 50_000, occurredOn = nov(21), fromWalletId = cash, toWalletId = gcash, createdAt = now))
 
         val recent = db.transactionDao().observeRecent(10).first().associate { it.id to it.categoryIconKey }
         assertEquals(mapOf(lunch to "food", move to null), recent)

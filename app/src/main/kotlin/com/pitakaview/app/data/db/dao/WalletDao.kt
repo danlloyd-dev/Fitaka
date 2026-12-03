@@ -39,6 +39,10 @@ interface WalletDao {
     @Query("SELECT COUNT(*) FROM wallets WHERE isArchived = 0")
     suspend fun countActive(): Int
 
+    /** One wallet with what it holds now, hidden or not: asked before an entry made by hand takes money out of it. */
+    @Query("SELECT w.*, $BALANCE_SQL AS balanceCentavos FROM wallets w WHERE w.id = :id")
+    suspend fun withBalance(id: Long): WalletWithBalance?
+
     /** Wallets in use, for totals and for picking a wallet. */
     @Query("SELECT w.*, $BALANCE_SQL AS balanceCentavos FROM wallets w WHERE w.isArchived = 0 ORDER BY w.sortOrder, w.id")
     fun observeActiveWithBalance(): Flow<List<WalletWithBalance>>

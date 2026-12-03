@@ -57,8 +57,9 @@ class EntryQueriesTest {
     @After
     fun close() = db.close()
 
+    // Put straight into the table: the ledger's own door refuses an entry by hand that takes a wallet below zero (2026-12-03).
     private suspend fun expense(amount: Long, on: LocalDate, category: Long = food, wallet: Long = cash, note: String? = null) =
-        ledger.add(TransactionEntity(purpose = TxPurpose.EXPENSE, amountCentavos = amount, occurredOn = on, fromWalletId = wallet, categoryId = category, note = note, createdAt = now))
+        db.transactionDao().insert(TransactionEntity(purpose = TxPurpose.EXPENSE, amountCentavos = amount, occurredOn = on, fromWalletId = wallet, categoryId = category, note = note, createdAt = now))
 
     private suspend fun income(amount: Long, on: LocalDate, schedule: Long? = null, note: String? = null) =
         ledger.add(TransactionEntity(purpose = TxPurpose.INCOME, amountCentavos = amount, occurredOn = on, toWalletId = gcash, categoryId = salary, payScheduleId = schedule, note = note, createdAt = now))

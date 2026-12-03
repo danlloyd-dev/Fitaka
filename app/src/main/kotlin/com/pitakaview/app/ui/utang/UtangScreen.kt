@@ -39,6 +39,8 @@ import com.pitakaview.app.di.LocalAppContainer
 import com.pitakaview.app.domain.LoanDirection
 import com.pitakaview.app.domain.LoanMath
 import com.pitakaview.app.domain.Peso
+import com.pitakaview.app.domain.WalletShortException
+import com.pitakaview.app.ui.components.WalletShortDialog
 import com.pitakaview.app.ui.components.EmptyState
 import com.pitakaview.app.ui.components.FitakaButton
 import com.pitakaview.app.ui.components.FitakaButtonStyle
@@ -211,6 +213,14 @@ class UtangViewModel(
 
     private val paying = OneAtATime()
 
+    /** Set when Pay all was refused because the wallet picked would go below zero: the screen says so in a pop-up. */
+    private val _walletShort = MutableStateFlow<WalletShortException?>(null)
+    val walletShort: StateFlow<WalletShortException?> = _walletShort
+
+    fun dismissWalletShort() {
+        _walletShort.value = null
+    }
+
     fun payFrom(walletId: Long) {
         picked.value = walletId
     }
@@ -222,7 +232,13 @@ class UtangViewModel(
         val wallet = shown.payFromWalletId ?: return
         if (k.items.isEmpty()) return
         paying.launch(viewModelScope) {
-            ledger?.payKinsenas(k.items, wallet, today.value, k.payday, now())
+            try {
+                ledger?.payKinsenas(k.items, wallet, today.value, k.payday, now())
+            } catch (e: WalletShortException) {
+                // The wallet picked does not hold them all: none was paid, and the pop-up says to choose another.
+                _walletShort.value = e
+                return@launch false
+            }
             // What was moved in is paid now: forget it.
             val paidLoans = k.items.map { it.loanId }.toSet()
             settings?.updateKinsenasAhead { keys -> keys.filterNot { PulledPayment.parse(it)?.loanId in paidLoans }.toSet() }
@@ -260,6 +276,9 @@ fun UtangRoute(onAdd: () -> Unit, onOpen: (Long) -> Unit, onSearch: () -> Unit, 
     val ui by vm.ui.collectAsStateWithLifecycle()
     val open by vm.open.collectAsStateWithLifecycle()
     val today by container.dayClock.today.collectAsStateWithLifecycle()
+    val walletShort by vm.walletShort.collectAsStateWithLifecycle()
+    // Pay all refused: the wallet picked holds less than this kinsenas asks for. Nothing was paid.
+    WalletShortDialog(walletShort, vm::dismissWalletShort)
     UtangContent(
         ui, onAdd, onOpen, onSearch, onOpenSettings, openGroups = open, onToggleGroup = vm::toggle, onGroupColor = vm::setColor,
         today = today, onPayFrom = vm::payFrom, onPayAll = vm::payAll, onAddPayday = onAddPayday, onPayAhead = vm::payAhead, onMoveBack = vm::moveBack,

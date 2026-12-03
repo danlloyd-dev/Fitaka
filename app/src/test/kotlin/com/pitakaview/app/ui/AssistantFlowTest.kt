@@ -200,6 +200,7 @@ class AssistantFlowTest : FlowTestBase() {
         container.onlineAssistantReady(brain)
         addExpense(25_000, "Food")
         start()
+        fund(100_000) // Cash holds the ₱150.00 saved at the end
         rule.waitUntil(5_000) { assistantButtons() == 1 }
         rule.onNodeWithTag(ASSISTANT_BUTTON_TAG).performClick()
         waitFor(AssistantText.SUGGESTIONS.first())

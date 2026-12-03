@@ -78,33 +78,39 @@ class CloudKeyStore(private val file: File, private val secrets: Secrets) {
         emitAll(present.filterNotNull())
     }
 
-    suspend fun load(): CloudKey? = lock.withLock { read().also { present.value = it != null } }
+    /**
+     * One look at, or change to, the key's file, under [lock], all of it off the caller's thread: the lock is taken
+     * and given back there too, so a caller on the main thread never holds it while waiting to be run again (see
+     * ChatStore.locked, where that stopped a test run on 2026-12-03).
+     */
+    private suspend fun <T> locked(work: () -> T): T = withContext(Dispatchers.IO) { lock.withLock { work() } }
 
-    suspend fun save(key: CloudKey) = lock.withLock {
-        withContext(Dispatchers.IO) {
-            val json = JsonObject().apply {
-                addProperty("account", key.accountId.trim())
-                addProperty("token", Base64.getEncoder().encodeToString(secrets.seal(key.token.trim().toByteArray(Charsets.UTF_8))))
-            }
-            file.parentFile?.mkdirs()
-            val temp = File(file.path + ".new")
-            temp.writeText(json.toString())
-            if (!temp.renameTo(file)) {
-                temp.delete()
-                error("The key could not be saved")
-            }
+    suspend fun load(): CloudKey? = locked { read().also { present.value = it != null } }
+
+    suspend fun save(key: CloudKey) = locked {
+        val json = JsonObject().apply {
+            addProperty("account", key.accountId.trim())
+            addProperty("token", Base64.getEncoder().encodeToString(secrets.seal(key.token.trim().toByteArray(Charsets.UTF_8))))
+        }
+        file.parentFile?.mkdirs()
+        val temp = File(file.path + ".new")
+        temp.writeText(json.toString())
+        if (!temp.renameTo(file)) {
+            temp.delete()
+            error("The key could not be saved")
         }
         present.value = true
     }
 
-    suspend fun clear() = lock.withLock {
-        withContext(Dispatchers.IO) { file.delete() }
+    suspend fun clear() = locked {
+        file.delete()
         present.value = false
     }
 
-    private suspend fun read(): CloudKey? = withContext(Dispatchers.IO) {
-        if (!file.isFile) return@withContext null
-        runCatching {
+    /** Called under [lock], off the caller's thread. */
+    private fun read(): CloudKey? {
+        if (!file.isFile) return null
+        return runCatching {
             val json = JsonParser.parseString(file.readText()).asJsonObject
             val token = secrets.open(Base64.getDecoder().decode(json.get("token").asString)).toString(Charsets.UTF_8)
             CloudKey(json.get("account").asString, token)

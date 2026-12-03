@@ -205,13 +205,18 @@ class LedgerDatabaseTest {
             source = ImportSource.GCASH, walletId = gcash, fileName = "gcash-nov.pdf", rowCount = 2, importedAt = now,
         )
         val batchId = db.importBatchDao().insert(batch)
-        ledger.add(tx(EXPENSE, 10_000, from = gcash, category = food).copy(importBatchId = batchId, externalRef = "GCASH:1001"))
-        ledger.add(tx(EXPENSE, 20_000, from = gcash, category = food).copy(importBatchId = batchId, externalRef = "GCASH:1002"))
+        // A statement's lines, stored as a statement's are: not by hand, so not held to what the wallet holds (2026-12-03).
+        ledger.addAll(
+            listOf(
+                tx(EXPENSE, 10_000, from = gcash, category = food).copy(importBatchId = batchId, externalRef = "GCASH:1001"),
+                tx(EXPENSE, 20_000, from = gcash, category = food).copy(importBatchId = batchId, externalRef = "GCASH:1002"),
+            ),
+        )
         assertEquals(mapOf("GCash" to -30_000L), balances())
 
         // Importing the same GCash reference twice is refused.
         assertThrowsSuspend<Exception> {
-            ledger.add(tx(EXPENSE, 10_000, from = gcash, category = food).copy(externalRef = "GCASH:1001"))
+            ledger.addAll(listOf(tx(EXPENSE, 10_000, from = gcash, category = food).copy(externalRef = "GCASH:1001")))
         }
 
         // Undoing the import removes its rows (ON DELETE CASCADE).

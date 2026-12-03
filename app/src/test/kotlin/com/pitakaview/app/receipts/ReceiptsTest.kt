@@ -61,7 +61,8 @@ class ReceiptsTest {
     private fun entry(): Long = runBlocking {
         val cash = db.walletDao().insert(WalletEntity(name = "Cash", type = WalletType.CASH, createdAt = now))
         val food = db.categoryDao().insert(CategoryEntity(name = "Food", kind = CategoryKind.EXPENSE, iconKey = "food"))
-        ledger.add(TransactionEntity(purpose = TxPurpose.EXPENSE, amountCentavos = 15_000, occurredOn = LocalDate.of(2026, 11, 30), fromWalletId = cash, categoryId = food, createdAt = now))
+        // Put straight into the table: the ledger's own door refuses an entry by hand that takes a wallet below zero (2026-12-03).
+        db.transactionDao().insert(TransactionEntity(purpose = TxPurpose.EXPENSE, amountCentavos = 15_000, occurredOn = LocalDate.of(2026, 11, 30), fromWalletId = cash, categoryId = food, createdAt = now))
     }
 
     @Test

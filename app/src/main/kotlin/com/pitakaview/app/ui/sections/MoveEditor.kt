@@ -61,7 +61,9 @@ import com.pitakaview.app.domain.MoveTarget
 import com.pitakaview.app.domain.Peso
 import com.pitakaview.app.domain.TransferFee
 import com.pitakaview.app.domain.TxPurpose
+import com.pitakaview.app.domain.WalletShortException
 import com.pitakaview.app.ui.OneAtATime
+import com.pitakaview.app.ui.components.WalletShortDialog
 import com.pitakaview.app.ui.components.DateChoice
 import com.pitakaview.app.ui.components.FitakaButton
 import com.pitakaview.app.ui.components.FitakaButtonStyle
@@ -380,6 +382,10 @@ class MoveEditorViewModel(
                     feeCentavos > 0 -> ledger.addWithFee(tx, feeCentavos, TransferFee.note(walletName(tx.fromWalletId), walletName(tx.toWalletId)), now())
                     else -> ledger.add(tx)
                 }
+            } catch (e: WalletShortException) {
+                // The wallet does not hold enough: nothing was saved, and the pop-up says to choose another.
+                walletShort = e
+                return@launch false
             } catch (e: IllegalArgumentException) {
                 // The ledger refused the row. Say so instead of closing as if it had been saved.
                 saveError = "This entry could not be saved: ${e.message}"
@@ -395,12 +401,24 @@ class MoveEditorViewModel(
 
     private suspend fun walletName(id: Long?): String = id?.let { db.walletDao().get(it)?.name } ?: "a wallet"
 
+    /** Set when a Save or a Delete was refused because it would take a wallet below zero: the screen says so in a pop-up. */
+    var walletShort by mutableStateOf<WalletShortException?>(null)
+        private set
+
+    fun dismissWalletShort() {
+        walletShort = null
+    }
+
     fun delete() {
         val tx = existing ?: return
         if (!canDelete) return
         viewModelScope.launch {
             try {
                 receiptStore?.deleteFiles(ledger.delete(tx))
+            } catch (e: WalletShortException) {
+                // Money in that has since been used: taking it away would leave its wallet below zero. Nothing was removed.
+                walletShort = e
+                return@launch
             } catch (e: IllegalArgumentException) {
                 // The ledger refused (the goal changed since this screen opened). Say so; nothing was removed.
                 saveError = "This entry could not be deleted: ${e.message}"
@@ -476,6 +494,8 @@ fun MoveEditorRoute(transactionId: Long?, purpose: TxPurpose?, linkId: Long?, on
         Box(Modifier.fillMaxSize().background(FitakaTheme.colors.background))
         return
     }
+    // Not saved: the wallet it takes money out of holds less. Said over the form, which stays as it was typed.
+    WalletShortDialog(vm.walletShort, vm::dismissWalletShort)
     val isBaonReceived = target.purpose == TxPurpose.BAON_RECEIVED
     fun nameOf(id: Long?) = id?.let { picked -> wallets.firstOrNull { it.id == picked }?.name ?: "that wallet" }
     MoveEditorContent(

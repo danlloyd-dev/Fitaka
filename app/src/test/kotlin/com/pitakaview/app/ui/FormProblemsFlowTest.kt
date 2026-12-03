@@ -52,6 +52,7 @@ class FormProblemsFlowTest : FlowTestBase() {
     @Test
     fun aRefusedSaveBringsTheFieldInTroubleIntoViewAndItsMessageGoesOnceItIsPutRight() {
         start()
+        fund(100_000) // Cash holds what is spent at the end
         tapButton("Add transaction")
         waitFor("Food")
         rule.onNode(hasText("Food") and isSelectable()).performClick()

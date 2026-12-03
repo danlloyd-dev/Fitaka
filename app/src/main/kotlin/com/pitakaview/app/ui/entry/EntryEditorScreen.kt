@@ -58,6 +58,7 @@ import com.pitakaview.app.ui.components.FitakaSegmented
 import com.pitakaview.app.ui.components.FitakaTextField
 import com.pitakaview.app.ui.components.MoneyInput
 import com.pitakaview.app.ui.components.ProblemText
+import com.pitakaview.app.ui.components.WalletShortDialog
 import com.pitakaview.app.ui.components.RevealRequest
 import com.pitakaview.app.ui.components.SectionHeader
 import com.pitakaview.app.ui.icons.FitakaIcons
@@ -126,6 +127,8 @@ fun EntryEditorRoute(
         MoveEditorRoute(transactionId = transactionId, purpose = null, linkId = null, onDone = onDone)
         return
     }
+    // Not saved: the wallet it takes money out of holds less. Said over the form, which stays as it was typed.
+    WalletShortDialog(vm.walletShort, vm::dismissWalletShort)
     EntryEditorContent(
         ui = EntryEditorUi(
             refusedSaves = vm.refusedSaves,

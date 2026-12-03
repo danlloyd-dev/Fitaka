@@ -18,34 +18,86 @@ import com.pitakaview.app.domain.MoveFormLogic
 import com.pitakaview.app.domain.MoveTarget
 import com.pitakaview.app.domain.TransferFee
 import com.pitakaview.app.domain.TxPurpose
+import com.pitakaview.app.domain.WalletShortException
 import com.pitakaview.app.domain.importing.ImportPlanner
 import com.pitakaview.app.domain.isOwnMove
 import java.time.Instant
 import java.time.LocalDate
 
-/** The only write path into the ledger: every row is checked against LedgerRules before it is stored. */
+/**
+ * The only write path into the ledger: every row is checked against LedgerRules before it is stored.
+ *
+ * No entry made by hand may take a wallet below zero (owner, 2026-12-03: "dont allow negative on wallet i might
+ * misclick it or mistake"): every write here but a statement's is held to [refuseBelowZero]. A statement brought in
+ * or taken back out ([importBatch], [undoImport]) is not, by the owner's pick: its lines are what the bank says
+ * happened. Nor is [addAll], which no screen writes by hand through.
+ */
 class LedgerRepository(private val db: FitakaDatabase) {
 
     private val transactions = db.transactionDao()
 
     /**
-     * Stores [tx] and returns its id. Throws IllegalArgumentException if the row breaks a ledger rule, or
-     * [GoalBelowZeroException] if it takes more out of a savings goal than is in it.
+     * Stores [tx] and returns its id. Throws IllegalArgumentException if the row breaks a ledger rule,
+     * [WalletShortException] if it takes more out of a wallet than the wallet holds, or [GoalBelowZeroException] if
+     * it takes more out of a savings goal than is in it.
      */
     suspend fun add(tx: TransactionEntity): Long {
         checkValid(tx)
-        val goal = tx.goalId ?: return transactions.insert(tx)
-        return db.withWriteTransaction { guardingGoals(listOf(goal)) { transactions.insert(tx) } }
+        return db.withWriteTransaction {
+            val short = shortWallet(added = listOf(tx))
+            // A savings goal's own refusal is said before a wallet's: it is the one its form knows how to explain.
+            val id = guardingGoals(listOfNotNull(tx.goalId)) { transactions.insert(tx) }
+            if (short != null) throw short
+            id
+        }
     }
 
     /** Stores a change to [tx]. The same refusals as [add]. */
     suspend fun update(tx: TransactionEntity) {
         checkValid(tx)
         db.withWriteTransaction {
-            // The goal it belonged to as well as the one it belongs to now. One read by id, on an edit.
-            val goals = listOfNotNull(transactions.get(tx.id)?.goalId, tx.goalId)
-            guardingGoals(goals) { transactions.update(tx) }
+            // The row as it is stored: what it did to its wallets, and the goal it belonged to. One read by id, on an edit.
+            val was = transactions.get(tx.id)
+            val short = shortWallet(removed = listOfNotNull(was), added = listOf(tx))
+            guardingGoals(listOfNotNull(was?.goalId, tx.goalId)) { transactions.update(tx) }
+            if (short != null) throw short
         }
+    }
+
+    /**
+     * The wallet a change would leave below zero and lower than it is, or null: the rows in [removed] go and the
+     * rows in [added] come (an edit is one of each). Asked inside the caller's write transaction, before anything is
+     * written; throwing what it answers takes back whatever was written since. A wallet already below zero (from
+     * before this rule, or from a statement) can still take money in, and an entry in it can still be changed in
+     * ways that do not lower it.
+     *
+     * One read (two indexed sums) per wallet that ends up with less; none for money that only comes in.
+     */
+    private suspend fun shortWallet(removed: List<TransactionEntity> = emptyList(), added: List<TransactionEntity> = emptyList()): WalletShortException? {
+        fun effects(rows: List<TransactionEntity>, sign: Int): Map<Long, Long> = buildMap {
+            for (row in rows) {
+                row.toWalletId?.let { merge(it, sign * row.amountCentavos, Long::plus) }
+                row.fromWalletId?.let { merge(it, -sign * row.amountCentavos, Long::plus) }
+            }
+        }
+        val goes = effects(removed, -1) // what taking the old rows away does to each wallet
+        val comes = effects(added, 1)
+        for (wallet in (goes.keys + comes.keys).sorted()) {
+            val back = goes[wallet] ?: 0
+            val net = comes[wallet] ?: 0
+            if (back + net >= 0) continue // the wallet is not left with less
+            val row = db.walletDao().withBalance(wallet) ?: continue
+            val after = row.balanceCentavos + back + net
+            if (after < 0) {
+                return WalletShortException(row.wallet.name, hasCentavos = row.balanceCentavos + back, needsCentavos = -net, shortCentavos = -after)
+            }
+        }
+        return null
+    }
+
+    /** Refuses a change that [shortWallet] names a wallet for, before anything of it is written. */
+    private suspend fun refuseBelowZero(removed: List<TransactionEntity> = emptyList(), added: List<TransactionEntity> = emptyList()) {
+        shortWallet(removed, added)?.let { throw it }
     }
 
     /**
@@ -59,12 +111,14 @@ class LedgerRepository(private val db: FitakaDatabase) {
         require(tx.goalId == null) { "A savings entry carries no fee" }
         checkValid(tx)
         return db.withWriteTransaction {
-            val id = transactions.insert(tx)
             val fee = TransactionEntity(
                 purpose = TxPurpose.EXPENSE, amountCentavos = feeCentavos, occurredOn = tx.occurredOn, fromWalletId = payer,
                 categoryId = feesCategoryId(), note = feeNote, createdAt = now,
             )
             checkValid(fee)
+            // The wallet the money leaves must hold the amount and the fee together.
+            refuseBelowZero(added = listOf(tx, fee))
+            val id = transactions.insert(tx)
             transactions.insert(fee)
             id
         }
@@ -94,12 +148,14 @@ class LedgerRepository(private val db: FitakaDatabase) {
 
     /**
      * Removes [tx]. If it was half of a move between the owner's own wallets, its other half is spending or
-     * income again. A deposit whose money has since been taken out of its goal is refused ([GoalBelowZeroException]).
+     * income again. A deposit whose money has since been taken out of its goal is refused ([GoalBelowZeroException]),
+     * and so is money in that has since been used, when its wallet would be left below zero ([WalletShortException]).
      *
      * Returns the file names of the pictures kept with it: their rows go with it (cascade), and the caller deletes
      * the files. Read in the same step as the delete, so no picture is missed or taken from another entry.
      */
     suspend fun delete(tx: TransactionEntity): List<String> = db.withWriteTransaction {
+        val short = shortWallet(removed = listOf(tx))
         val pictures = db.receiptDao().forTransaction(tx.id).map { it.fileName }
         if (!tx.purpose.isOwnMove && tx.goalId == null) {
             transactions.delete(tx)
@@ -109,6 +165,8 @@ class LedgerRepository(private val db: FitakaDatabase) {
                 if (tx.purpose.isOwnMove) revertOtherHalfOf(tx)
             }
         }
+        // After the goal's own refusal has had its say: the delete is taken back with it.
+        if (short != null) throw short
         pictures
     }
 
@@ -142,16 +200,17 @@ class LedgerRepository(private val db: FitakaDatabase) {
     /**
      * Pays a whole kinsenas (owner, 2026-12-01: "Pay all in one tap"): one payment per loan, of what [items] says it asks
      * for, from [walletId] on [on], each made as the payment form makes it and filed under [payday], the pay it came
-     * from. All or nothing: a row a rule refuses stops every one. Returns the new entries' ids.
+     * from. All or nothing: a row a rule refuses stops every one, and so does a wallet that does not hold them all
+     * together ([WalletShortException]). Returns the new entries' ids.
      */
     suspend fun payKinsenas(items: List<KinsenasItem>, walletId: Long, on: LocalDate, payday: LocalDate, now: Instant): List<Long> = db.withWriteTransaction {
-        items.map { item ->
+        val rows = items.map { item ->
             val target = MoveTarget(TxPurpose.LOAN_PAYMENT, loanId = item.loanId, loanDirection = LoanDirection.I_OWE)
             val form = MoveForm(EntryFormLogic.plainAmount(item.centavos), walletId, on, note = KINSENAS_NOTE, kinsenasDay = payday)
-            val row = MoveFormLogic.toTransaction(form, target, null, now)
-            checkValid(row)
-            transactions.insert(row)
+            MoveFormLogic.toTransaction(form, target, null, now).also { checkValid(it) }
         }
+        refuseBelowZero(added = rows)
+        rows.map { transactions.insert(it) }
     }
 
     /**
@@ -181,6 +240,7 @@ class LedgerRepository(private val db: FitakaDatabase) {
     suspend fun updateHalf(was: TransactionEntity, tx: TransactionEntity) {
         checkValid(tx)
         db.withWriteTransaction {
+            refuseBelowZero(removed = listOf(was), added = listOf(tx))
             transactions.update(tx)
             if (!tx.purpose.isOwnMove) revertOtherHalfOf(was)
         }
@@ -279,6 +339,8 @@ class LedgerRepository(private val db: FitakaDatabase) {
             startRow(id)?.let { row ->
                 val problems = LedgerRules.validate(row, loan.direction)
                 require(problems.isEmpty()) { "Invalid ${row.purpose} row: $problems" }
+                // Money lent leaves a wallet: refused, the loan is not saved either.
+                refuseBelowZero(added = listOf(row))
                 transactions.insert(row)
             }
             id
@@ -310,6 +372,7 @@ class LedgerRepository(private val db: FitakaDatabase) {
                 if (row != start) {
                     val problems = LedgerRules.validate(row, loan.direction)
                     require(problems.isEmpty()) { "Invalid ${row.purpose} row: $problems" }
+                    refuseBelowZero(removed = listOf(start), added = listOf(row))
                     transactions.update(row)
                 }
             }

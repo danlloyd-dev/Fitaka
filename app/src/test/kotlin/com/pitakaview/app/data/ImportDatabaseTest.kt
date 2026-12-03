@@ -101,7 +101,8 @@ class ImportDatabaseTest {
 
     @Test
     fun takingAnImportBackOutRemovesOnlyWhatItAdded() = runBlocking {
-        val typed = ledger.add(
+        // Put straight into the table: the ledger's own door refuses an entry by hand that takes a wallet below zero (2026-12-03).
+        val typed = db.transactionDao().insert(
             TransactionEntity(purpose = TxPurpose.EXPENSE, amountCentavos = 9_900, occurredOn = nov3, fromWalletId = gcash, categoryId = food.id, createdAt = now),
         )
         val first = import(gcash, "one.csv", listOf(row("A", 1_000, reference = "A1"), row("B", 2_000, reference = "B1")))
@@ -149,12 +150,13 @@ class ImportDatabaseTest {
 
     @Test
     fun whatAWalletAlreadyHasIsReadAsDayAmountAndDirection() = runBlocking {
-        ledger.add(TransactionEntity(purpose = TxPurpose.EXPENSE, amountCentavos = 25_000, occurredOn = nov3, fromWalletId = gcash, categoryId = food.id, createdAt = now))
+        // Put straight into the table: the ledger's own door refuses an entry by hand that takes a wallet below zero (2026-12-03).
+        db.transactionDao().insert(TransactionEntity(purpose = TxPurpose.EXPENSE, amountCentavos = 25_000, occurredOn = nov3, fromWalletId = gcash, categoryId = food.id, createdAt = now))
         ledger.add(TransactionEntity(purpose = TxPurpose.INCOME, amountCentavos = 1_500_000, occurredOn = nov3.plusDays(2), toWalletId = gcash, categoryId = salary.id, createdAt = now))
         // A move from Cash to GCash is money in for GCash and money out for Cash.
-        ledger.add(TransactionEntity(purpose = TxPurpose.TRANSFER, amountCentavos = 50_000, occurredOn = nov3.plusDays(1), fromWalletId = cash, toWalletId = gcash, createdAt = now))
+        db.transactionDao().insert(TransactionEntity(purpose = TxPurpose.TRANSFER, amountCentavos = 50_000, occurredOn = nov3.plusDays(1), fromWalletId = cash, toWalletId = gcash, createdAt = now))
         // Outside the dates asked for.
-        ledger.add(TransactionEntity(purpose = TxPurpose.EXPENSE, amountCentavos = 1, occurredOn = nov3.minusDays(1), fromWalletId = gcash, categoryId = food.id, createdAt = now))
+        db.transactionDao().insert(TransactionEntity(purpose = TxPurpose.EXPENSE, amountCentavos = 1, occurredOn = nov3.minusDays(1), fromWalletId = gcash, categoryId = food.id, createdAt = now))
 
         assertEquals(
             setOf(LedgerMark(nov3, 25_000, false), LedgerMark(nov3.plusDays(1), 50_000, true), LedgerMark(nov3.plusDays(2), 1_500_000, true)),
