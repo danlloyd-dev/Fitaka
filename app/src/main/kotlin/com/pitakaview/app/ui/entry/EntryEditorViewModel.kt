@@ -32,6 +32,7 @@ import com.pitakaview.app.domain.EntryForm
 import com.pitakaview.app.domain.EntryFormLogic
 import com.pitakaview.app.domain.EntryKind
 import com.pitakaview.app.domain.EntryProblem
+import com.pitakaview.app.domain.TransferFee
 import com.pitakaview.app.domain.isOwnMove
 import com.pitakaview.app.ui.OneAtATime
 import java.time.Instant
@@ -242,6 +243,12 @@ class EntryEditorViewModel(
         baonId = id
     }
 
+    /**
+     * A new transfer: the fee charged for it (owner, 2026-12-03). It comes out of the From wallet and is saved as its
+     * own spending entry under Fees (TransferFee), so it is only offered when the transfer is added.
+     */
+    val fee = TextFieldState()
+
     /** What is on the form right now. */
     private fun form() = EntryForm(
         kind = kind, amountText = amount.text.toString(), categoryId = categoryId,
@@ -249,7 +256,10 @@ class EntryEditorViewModel(
         payScheduleId = linkedScheduleId,
         baonId = if (kind == EntryKind.EXPENSE) baonId else null,
         ownMove = ownMove == true,
+        feeText = if (isEdit) "" else fee.text.toString(),
     )
+
+    private suspend fun walletName(id: Long?): String = id?.let { db.walletDao().get(it)?.name } ?: "a wallet"
 
     fun save() {
         val form = form()
@@ -260,10 +270,14 @@ class EntryEditorViewModel(
         }
         saving.launch(viewModelScope) {
             val tx = EntryFormLogic.toTransaction(form, existing, now())
+            val feeCentavos = EntryFormLogic.feeCentavos(form) ?: 0
             val id: Long
             try {
                 val was = existing
                 id = when {
+                    // A transfer and its fee are stored together or not at all. The two names are read only here.
+                    was == null && feeCentavos > 0 ->
+                        ledger.addWithFee(tx, feeCentavos, TransferFee.note(walletName(tx.fromWalletId), walletName(tx.toWalletId)), now())
                     was == null -> ledger.add(tx)
                     // A half that is no longer one takes its other half back with it, in one step.
                     was.purpose.isOwnMove -> ledger.updateHalf(was, tx).let { tx.id }

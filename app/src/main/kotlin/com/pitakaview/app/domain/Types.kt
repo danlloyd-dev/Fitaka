@@ -24,7 +24,10 @@ enum class TxPurpose {
     /** Moving money between two of your own wallets (e.g. a GCash cash-in from MariBank). */
     TRANSFER,
 
-    /** Baon you received into a wallet. */
+    /**
+     * Baon you received into a wallet. It may also name the wallet it was taken from (owner, 2026-12-03: "my baon
+     * comes from my salary"): then it is your own money moved or only set aside, and no total counts it as money in.
+     */
     BAON_RECEIVED,
 
     /** Baon you gave out of a wallet. */

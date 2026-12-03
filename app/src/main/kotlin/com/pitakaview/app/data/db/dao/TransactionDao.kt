@@ -79,18 +79,28 @@ interface TransactionDao {
     )
     fun observeCategoryTotals(purpose: TxPurpose, start: LocalDate, end: LocalDate): Flow<List<CategoryTotal>>
 
-    /** Monthly summary chart data. occurredOn is an epoch day, so ×86400 gives unix seconds. */
+    /**
+     * Monthly summary chart data. occurredOn is an epoch day, so ×86400 gives unix seconds.
+     *
+     * Baon taken from one of the owner's own wallets (a row of [baonReceived] that names the wallet it left) is left
+     * out: the summary counts baon received as money in, and that money was already counted when it was earned.
+     */
     @Query(
         """
         SELECT strftime('%Y-%m', occurredOn * 86400, 'unixepoch') AS month, purpose,
             SUM(amountCentavos) AS totalCentavos
         FROM transactions
         WHERE occurredOn BETWEEN :start AND :end
+          AND NOT (purpose = :baonReceived AND fromWalletId IS NOT NULL)
         GROUP BY month, purpose
         ORDER BY month
         """,
     )
-    fun observeMonthlyTotals(start: LocalDate, end: LocalDate): Flow<List<MonthPurposeTotal>>
+    fun observeMonthlyTotals(start: LocalDate, end: LocalDate, baonReceived: TxPurpose = TxPurpose.BAON_RECEIVED): Flow<List<MonthPurposeTotal>>
+
+    /** The newest entry of one kind for a baon: with BAON_RECEIVED, where its baon came from the last time. One row, by the baon index. */
+    @Query("SELECT * FROM transactions WHERE baonId = :baonId AND purpose = :purpose ORDER BY occurredOn DESC, id DESC LIMIT 1")
+    suspend fun lastForBaon(baonId: Long, purpose: TxPurpose): TransactionEntity?
 
     /** Rows needed to work out baon left; BaonMath picks each baon's current period. */
     @Query(

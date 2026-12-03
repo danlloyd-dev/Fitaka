@@ -28,8 +28,8 @@ android {
         applicationId = "com.pitakaview.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.7.2"
+        versionCode = 12
+        versionName = "1.8.0"
         // The assistant's model runner ships native code for two chip families. Phones are arm64; the
         // x86_64 copy (11.7 MB) is only for emulators, which this app is not tested on.
         ndk { abiFilters += "arm64-v8a" }

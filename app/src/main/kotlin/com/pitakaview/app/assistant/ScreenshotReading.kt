@@ -11,6 +11,7 @@ import com.pitakaview.app.domain.EntryKind
 import com.pitakaview.app.domain.LoanDirection
 import com.pitakaview.app.domain.LoanMath
 import com.pitakaview.app.domain.LoanPlan
+import com.pitakaview.app.domain.MonthlyBills
 import com.pitakaview.app.domain.Peso
 import com.pitakaview.app.domain.importing.ImportPlanner
 import java.math.BigDecimal
@@ -231,7 +232,8 @@ object ScreenshotPlans {
         val result = when (o.text("kind")) {
             "spending", "income", "transfer" -> entry(o, today, wallets, expense, income, receiptFile)
             "loan_payment" -> payment(o, today, openLoans, receiptFile, wallets)
-            "loan" -> loan(o, today, receiptFile, wallets)
+            // A schedule that is a different amount each month is one bill per month, never one loan with an equal payment.
+            "loan" -> unequalSchedule(o, today, openLoans, receiptFile) ?: loan(o, today, receiptFile, wallets)
             "bill" -> bill(o, today, openLoans, receiptFile)
             else -> return ScreenshotResult(NOT_MONEY, emptyList())
         }
@@ -283,7 +285,10 @@ object ScreenshotPlans {
                         val paid = r.count { it.paid == true }
                         ReadValue("Schedule", "${r.size} payments listed" + if (paid > 0) ", $paid paid" else "", "schedule" in unsure)
                     },
-                )
+                    // A different amount each month: each one is listed, as it becomes a bill of its own.
+                ) + rows.takeIf(::differsEachMonth).orEmpty().sortedBy { it.date }.map {
+                    ReadValue("Due ${shownDay.format(it.date)}", Peso.format(it.amountCentavos) + if (it.paid == true) " (paid)" else "", "schedule" in unsure)
+                }
             }
             "bill" -> {
                 val rows = o.rows(today)
@@ -311,10 +316,7 @@ object ScreenshotPlans {
      */
     fun bill(o: JsonObject, today: LocalDate, openLoans: List<LoanWithPaid>, receiptFile: String?): ScreenshotResult {
         val (service, guessed) = billService(o, openLoans)
-        val serviceNote = if (!guessed) emptyList() else listOf(
-            if (service == PAY_LATER) "The screen does not name the service: type it in Platform (for example SPayLater)."
-            else "The screen does not name the service: $service, as on your other bills. Change it in Platform if it is another.",
-        )
+        val serviceNote = serviceNote(service, guessed)
         // Several months' bills listed (SPayLater's "Upcoming Bill", 2026-12-01): each one its own bill.
         val listed = o.rows(today)
         if (listed.size >= 2) return bills(o, listed, service, serviceNote, openLoans, receiptFile, today)
@@ -356,6 +358,42 @@ object ScreenshotPlans {
     }
 
     private const val PAY_LATER = "Pay later"
+
+    /** Said when the screen did not name the service a bill is from and Fitaka took one ([billService]). */
+    private fun serviceNote(service: String, guessed: Boolean): List<String> = if (!guessed) emptyList() else listOf(
+        if (service == PAY_LATER) "The screen does not name the service: type it in Platform (for example SPayLater)."
+        else "The screen does not name the service: $service, as on your other bills. Change it in Platform if it is another.",
+    )
+
+    /** Payments within a peso of each other are the same payment: a lender's rounding, on the last one. */
+    private const val SAME_PAYMENT_CENTAVOS = 100L
+
+    const val EACH_ITS_OWN_BILL = "The payments are a different amount each month, so each one is its own bill."
+
+    /**
+     * Whether a schedule's payments are a different amount each month, not one payment repeated (owner, 2026-12-03: on
+     * SPayLater "the pay is not fixed per month. its not divided on the total pay. each month has unique pay"). One
+     * payment that differs from the usual one is the odd last payment of an ordinary loan; two that differ, or the two
+     * of a two-payment schedule, are not.
+     */
+    fun differsEachMonth(rows: List<Row>): Boolean {
+        if (rows.size < 2) return false
+        val usual = rows.groupingBy { it.amountCentavos }.eachCount().maxByOrNull { it.value }?.key ?: return false
+        val odd = rows.count { kotlin.math.abs(it.amountCentavos - usual) > SAME_PAYMENT_CENTAVOS }
+        return odd >= 2 || (rows.size == 2 && odd == 1)
+    }
+
+    /**
+     * A loan's schedule that is a different amount each month: each payment still to come is offered as a bill of its
+     * own, at its own amount and due day (the owner's pick: one bill per month), where one loan would have been given
+     * an equal payment the screen never showed. Null for any other schedule, which [loan] reads.
+     */
+    private fun unequalSchedule(o: JsonObject, today: LocalDate, openLoans: List<LoanWithPaid>, receiptFile: String?): ScreenshotResult? {
+        val rows = o.rows(today)
+        if (!differsEachMonth(rows)) return null
+        val (service, guessed) = billService(o, openLoans)
+        return bills(o, rows, service, listOf(EACH_ITS_OWN_BILL) + serviceNote(service, guessed), openLoans, receiptFile, today)
+    }
 
     /**
      * The pay-later service a bill is from, and whether it was guessed: as the screen names it; Shopee's is SPayLater;
@@ -418,10 +456,8 @@ object ScreenshotPlans {
         return ScreenshotResult(words, offers, notes)
     }
 
-    private val billDay = java.time.format.DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH)
-
-    /** "SPayLater bill due Dec 5": each month's bill has a name of its own, so the same bill is known again. */
-    fun billName(service: String, due: LocalDate?): String = if (due == null) "$service bill" else "$service bill due ${billDay.format(due)}"
+    /** "SPayLater bill due Dec 5": the one name a bill has, read from a screenshot or typed by hand (MonthlyBills). */
+    fun billName(service: String, due: LocalDate?): String = MonthlyBills.name(service, due)
 
     // --- A second look (owner, 2026-12-01: "wrong or missing values" on loan and pay-later screens) ---
 
@@ -444,7 +480,8 @@ object ScreenshotPlans {
     fun missing(json: String, today: LocalDate): List<String> {
         val o = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull() ?: return emptyList()
         return when (o.text("kind")) {
-            "loan" -> {
+            // A different amount each month: every bill has its own amount and day, as listed. Nothing key is missing.
+            "loan" -> if (differsEachMonth(o.rows(today))) emptyList() else {
                 val draft = (loan(o, today, null).offers.single() as Offer.Loan).draft
                 buildList {
                     if (draft.totalCentavos == null) addAll(listOf("total_to_pay", "installment", "installments", "remaining"))

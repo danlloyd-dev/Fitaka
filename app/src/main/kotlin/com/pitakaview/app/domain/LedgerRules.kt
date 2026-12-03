@@ -59,7 +59,8 @@ object LedgerRules {
             problems += LedgerProblem.LOAN_REQUIRED
         } else {
             val shapeOk = when (walletShape(tx.purpose, loanDirection)) {
-                WalletShape.INTO -> tx.toWalletId != null && tx.fromWalletId == null
+                // Baon received may also name the owner's own wallet it was taken from (see TxPurpose.BAON_RECEIVED).
+                WalletShape.INTO -> tx.toWalletId != null && (tx.fromWalletId == null || tx.purpose == TxPurpose.BAON_RECEIVED)
                 WalletShape.OUT_OF -> tx.fromWalletId != null && tx.toWalletId == null
                 WalletShape.BETWEEN -> tx.fromWalletId != null && tx.toWalletId != null
             }

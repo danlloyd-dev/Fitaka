@@ -26,6 +26,14 @@ interface CategoryDao {
     @Query("SELECT * FROM categories WHERE kind = :kind ORDER BY isArchived, sortOrder, id")
     fun observeAll(kind: CategoryKind): Flow<List<CategoryEntity>>
 
+    /** The category of [kind] called [name], whatever its capitals; one still offered before a hidden one. */
+    @Query("SELECT * FROM categories WHERE kind = :kind AND name = :name COLLATE NOCASE ORDER BY isArchived, id LIMIT 1")
+    suspend fun findByName(kind: CategoryKind, name: String): CategoryEntity?
+
+    /** Where a category added now goes: after every one of its [kind]. */
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) + 1 FROM categories WHERE kind = :kind")
+    suspend fun nextSortOrder(kind: CategoryKind): Int
+
     @Query("SELECT COUNT(*) FROM categories")
     suspend fun count(): Int
 

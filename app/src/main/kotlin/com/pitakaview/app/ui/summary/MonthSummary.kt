@@ -18,8 +18,9 @@ import kotlin.math.roundToLong
 data class MonthBar(val month: YearMonth, val inCentavos: Long, val outCentavos: Long)
 
 /**
- * One month summed up. "In" is income plus baon received; "out" is spending plus baon given. Moves
- * between your own wallets, savings and loans are neither: they do not make you richer or poorer.
+ * One month summed up. "In" is income plus baon received as new money; "out" is spending plus baon given. Moves
+ * between your own wallets, savings and loans are neither: they do not make you richer or poorer. Nor is baon
+ * taken from one of your own wallets (the query leaves it out: TransactionDao.observeMonthlyTotals).
  */
 data class MonthSummary(
     val month: YearMonth,

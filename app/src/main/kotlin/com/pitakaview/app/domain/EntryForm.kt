@@ -29,9 +29,16 @@ data class EntryForm(
      * edited like spending or income and saved as the half it is, unless the owner says it was no move.
      */
     val ownMove: Boolean = false,
+    /** A new transfer: the fee charged for it (see [TransferFee]); empty for none. */
+    val feeText: String = "",
 )
 
-enum class EntryProblem { AMOUNT, CATEGORY, WALLET, SAME_WALLET }
+enum class EntryProblem {
+    AMOUNT, CATEGORY, WALLET, SAME_WALLET,
+
+    /** What is typed in a transfer's fee box is not an amount. */
+    FEE,
+}
 
 /** Turns a quick-entry form into a ledger row and back. Pure, so every rule is unit-tested. */
 object EntryFormLogic {
@@ -39,8 +46,12 @@ object EntryFormLogic {
     /** The typed amount in centavos, or null unless it is a plain amount above zero. */
     fun amountCentavos(form: EntryForm): Long? = Peso.parse(form.amountText)?.takeIf { it > 0 }
 
+    /** A transfer's fee in centavos: 0 for none, and for spending or income; null when what was typed is not an amount. */
+    fun feeCentavos(form: EntryForm): Long? = if (form.kind == EntryKind.TRANSFER) TransferFee.centavos(form.feeText) else 0
+
     fun problems(form: EntryForm): Set<EntryProblem> = buildSet {
         if (amountCentavos(form) == null) add(EntryProblem.AMOUNT)
+        if (feeCentavos(form) == null) add(EntryProblem.FEE)
         when (form.kind) {
             EntryKind.EXPENSE -> {
                 if (form.categoryId == null) add(EntryProblem.CATEGORY)

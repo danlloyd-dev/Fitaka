@@ -57,6 +57,7 @@ import com.pitakaview.app.domain.LoanFormLogic
 import com.pitakaview.app.domain.LoanMath
 import com.pitakaview.app.domain.LoanPlan
 import com.pitakaview.app.domain.LoanProblem
+import com.pitakaview.app.domain.MonthlyBills
 import com.pitakaview.app.domain.Peso
 import com.pitakaview.app.ui.OneAtATime
 import com.pitakaview.app.ui.components.DateChoice
@@ -96,6 +97,7 @@ val LoanPlan.label: String
         LoanPlan.ONE_DATE -> "One due date"
         LoanPlan.MONTHLY -> "Every month"
         LoanPlan.TWICE_A_MONTH -> "Twice a month"
+        LoanPlan.EACH_MONTH -> "Different each month"
     }
 
 /** The words of the "already paid" field, here so tests can hold them. */
@@ -111,8 +113,16 @@ object PaidBeforeText {
     fun label(plan: LoanPlan) = when (plan) {
         LoanPlan.MONTHLY -> MONTHS
         LoanPlan.TWICE_A_MONTH -> PAYMENTS
-        LoanPlan.NO_DATE, LoanPlan.ONE_DATE -> AMOUNT
+        // A different amount each month has no such field: the form does not ask.
+        LoanPlan.NO_DATE, LoanPlan.ONE_DATE, LoanPlan.EACH_MONTH -> AMOUNT
     }
+}
+
+/** The words of the "Different each month" choice (bills of a pay-later account, typed by hand), here so tests can hold them. */
+object EachMonthText {
+    const val FIRST_DUE = "First bill due on"
+    const val WHO_PLACEHOLDER = "e.g. SPayLater"
+    const val GROUP_HINT = "Leave empty to keep these bills together under the name above."
 }
 
 /** At most three digits: a number of payments (twice a month for four years is 96). */
@@ -151,6 +161,25 @@ class LoanEditorViewModel(
      * the other amount is worked out (whichever of the two the owner typed last is kept).
      */
     val months = TextFieldState()
+
+    /**
+     * A different amount each month (owner, 2026-12-03: SPayLater's pay is not the total divided by the months): one
+     * amount box per month, as many as the months typed. All of them are made once, so an amount typed is kept while
+     * the months are being retyped; only the ones shown are checked and saved.
+     */
+    private val monthBoxes = List(MonthlyBills.MOST_MONTHS) { TextFieldState() }
+    val monthAmounts: List<TextFieldState> by derivedStateOf {
+        if (plan == LoanPlan.EACH_MONTH) monthBoxes.take(MonthlyBills.months(months.text.toString()) ?: 0) else emptyList()
+    }
+
+    /** "3 bills, ₱7,000.00 in all.", once every month has its amount. */
+    val billsNote: String? by derivedStateOf { MonthlyBills.describe(monthAmounts.map { it.text.toString() }) }
+
+    /** After a refused Save: the first month still without an amount, for the screen to bring into view. */
+    val firstMissingMonth: Int? by derivedStateOf {
+        if (LoanProblem.MONTH_AMOUNTS in problems) MonthlyBills.missing(monthAmounts.map { it.text.toString() }).minOrNull() else null
+    }
+
     /** Twice a month: the two days of the month (the 15th and the last day unless changed). */
     val firstDay = TextFieldState("15")
     val secondDay = TextFieldState("31")
@@ -199,8 +228,8 @@ class LoanEditorViewModel(
     /** Goes up at each Save refused for a problem: the screen then brings the first one into view. */
     var refusedSaves by mutableIntStateOf(0)
         private set
-    /** A new loan must say where the money went, so a wallet is never left wrong by a default. */
-    val moneyProblem: Boolean by derivedStateOf { tried && !isEdit && !moneyChosen }
+    /** A new loan must say where the money went, so a wallet is never left wrong by a default. Bills move no money. */
+    val moneyProblem: Boolean by derivedStateOf { tried && !isEdit && !moneyChosen && plan != LoanPlan.EACH_MONTH }
     var loaded by mutableStateOf(false)
         private set
     var done by mutableStateOf(false)
@@ -317,10 +346,13 @@ class LoanEditorViewModel(
         firstDayText = firstDay.text.toString(), secondDayText = secondDay.text.toString(),
         paidBeforeCountText = paidCount.text.toString(), paidBeforeAmountText = paidAmount.text.toString(),
         note = note.text.toString(), walletId = walletId, remind = remind,
+        monthsText = months.text.toString(), monthAmountTexts = monthAmounts.map { it.text.toString() },
     )
 
     fun selectDirection(value: LoanDirection) {
         direction = value
+        // Bills of a different amount each month are only ever owed by the owner.
+        if (value != LoanDirection.I_OWE && plan == LoanPlan.EACH_MONTH) plan = LoanPlan.NO_DATE
     }
 
     fun selectStartDate(value: LocalDate) {
@@ -328,6 +360,8 @@ class LoanEditorViewModel(
     }
 
     fun selectPlan(value: LoanPlan) {
+        // Only a new loan the owner owes can be bills of a different amount each month (see LoanPlan.EACH_MONTH).
+        if (value == LoanPlan.EACH_MONTH && (isEdit || direction != LoanDirection.I_OWE)) return
         plan = value
     }
 
@@ -354,13 +388,19 @@ class LoanEditorViewModel(
         }
         saving.launch(viewModelScope) {
             val current = existing
-            val loan = LoanFormLogic.toEntity(form, current, now())
             val group = platform.text.toString()
-            val id = if (current == null) {
-                ledger.addLoan(loan, platform = group, now = now()) { id -> LoanFormLogic.startRow(form, id, now()) }
+            val id = if (current == null && form.plan == LoanPlan.EACH_MONTH) {
+                // One bill per month, in one step, together under the platform typed or, with none, under who they are from.
+                // The form's pictures go with the first bill.
+                ledger.addBills(MonthlyBills.bills(form, now()), platform = group.ifBlank { form.who }, now = now()).first()
             } else {
-                ledger.updateLoan(loan, platform = group, now = now())
-                loan.id
+                val loan = LoanFormLogic.toEntity(form, current, now())
+                if (current == null) {
+                    ledger.addLoan(loan, platform = group, now = now()) { id -> LoanFormLogic.startRow(form, id, now()) }
+                } else {
+                    ledger.updateLoan(loan, platform = group, now = now())
+                    loan.id
+                }
             }
             pictures.draft.commit(ReceiptOwner.Loan(id))
             offerId?.let(onOfferSaved)
@@ -447,6 +487,12 @@ data class LoanEditorUi(
     val refusedSaves: Int = 0,
     /** Under the months box: how many payments of how much. */
     val monthsNote: String? = null,
+    /** A different amount each month: under its months box, how many bills of how much in all, once each has its amount. */
+    val billsNote: String? = null,
+    /** What each month's amount box is called: the day its bill is due. */
+    val monthLabels: List<String> = emptyList(),
+    /** After a refused Save: the first month still without an amount. */
+    val firstMissingMonth: Int? = null,
 )
 
 @Composable
@@ -477,7 +523,9 @@ fun LoanEditorRoute(loanId: Long?, onDone: () -> Unit, draft: LoanDraft? = null)
             problems = vm.problems, moneyProblem = vm.moneyProblem,
             markedSettled = vm.existing?.closedAt != null, paidInFull = vm.paidInFull, canDelete = vm.isEdit && !vm.hasEntries,
             remind = vm.remind, remindersOn = remindersOn, monthsNote = vm.monthsNote,
+            billsNote = vm.billsNote, monthLabels = MonthlyBills.boxLabels(vm.dueDate, vm.monthAmounts.size), firstMissingMonth = vm.firstMissingMonth,
         ),
+        monthAmounts = vm.monthAmounts,
         who = vm.who, amount = vm.amount, total = vm.total, installment = vm.installment, note = vm.note, months = vm.months,
         firstDay = vm.firstDay, secondDay = vm.secondDay, paidCount = vm.paidCount, paidAmount = vm.paidAmount,
         onDirection = vm::selectDirection, onStartDate = vm::selectStartDate, onPlan = vm::selectPlan, onDueDate = vm::selectDueDate,
@@ -520,12 +568,16 @@ fun LoanEditorContent(
     platform: TextFieldState = remember { TextFieldState() },
     /** The groups there are, offered under the platform box. */
     groupNames: List<String> = emptyList(),
+    /** A different amount each month: one amount box per month. */
+    monthAmounts: List<TextFieldState> = emptyList(),
 ) {
     val c = FitakaTheme.colors
     val type = MaterialTheme.typography
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val chips = Arrangement.spacedBy(8.dp)
     val borrowed = ui.direction == LoanDirection.I_OWE
+    // Bills of a different amount each month: no one amount, total, loan date or wallet, and nothing paid before.
+    val eachMonth = ui.plan == LoanPlan.EACH_MONTH
     val money = KeyboardOptions(keyboardType = KeyboardType.Decimal)
 
     // A question about something that cannot be undone is asked over the whole screen, not in the footer.
@@ -548,9 +600,11 @@ fun LoanEditorContent(
             "amount".takeIf { LoanProblem.AMOUNT in ui.problems },
             "total".takeIf { LoanProblem.TOTAL in ui.problems },
             "money".takeIf { ui.moneyProblem },
+            "months".takeIf { LoanProblem.MONTHS in ui.problems },
             "installment".takeIf { LoanProblem.INSTALLMENT in ui.problems },
             "days".takeIf { LoanProblem.DAYS in ui.problems },
             "due".takeIf { LoanProblem.DUE_DATE in ui.problems },
+            ui.firstMissingMonth?.let { "month-$it" },
             "paid-before".takeIf { LoanProblem.PAID_BEFORE in ui.problems },
         ),
         onBack = onBack,
@@ -569,7 +623,7 @@ fun LoanEditorContent(
         }
         item(key = "who") {
             FitakaTextField(
-                state = who, label = if (borrowed) "From whom" else "To whom", placeholder = "e.g. Tita Baby",
+                state = who, label = if (borrowed) "From whom" else "To whom", placeholder = if (eachMonth) EachMonthText.WHO_PLACEHOLDER else "e.g. Tita Baby",
                 isError = LoanProblem.WHO in ui.problems,
                 supportingText = if (LoanProblem.WHO in ui.problems) "Say who the loan is with" else null,
             )
@@ -580,7 +634,7 @@ fun LoanEditorContent(
             Column {
                 FitakaTextField(
                     state = platform, label = "Platform or group", placeholder = "e.g. GLoan (optional)",
-                    supportingText = "Loans with the same platform share one card on Utang.",
+                    supportingText = if (eachMonth) EachMonthText.GROUP_HINT else "Loans with the same platform share one card on Utang.",
                 )
                 if (groupNames.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
@@ -595,7 +649,7 @@ fun LoanEditorContent(
                 }
             }
         }
-        item(key = "amount") {
+        if (!eachMonth) item(key = "amount") {
             FitakaTextField(
                 state = amount, label = if (borrowed) "How much you borrowed" else "How much you lent", placeholder = "0.00", prefix = Peso.SIGN,
                 isError = LoanProblem.AMOUNT in ui.problems,
@@ -603,7 +657,7 @@ fun LoanEditorContent(
                 inputTransformation = MoneyInput, keyboardOptions = money,
             )
         }
-        item(key = "total") {
+        if (!eachMonth) item(key = "total") {
             FitakaTextField(
                 state = total, label = "Total to pay back, with interest", placeholder = "Same as the amount", prefix = Peso.SIGN,
                 isError = LoanProblem.TOTAL in ui.problems,
@@ -611,9 +665,9 @@ fun LoanEditorContent(
                 inputTransformation = MoneyInput, keyboardOptions = money,
             )
         }
-        item(key = "start") { DateChoice(ui.startDate, ui.today, onStartDate, title = "Date of the loan") }
+        if (!eachMonth) item(key = "start") { DateChoice(ui.startDate, ui.today, onStartDate, title = "Date of the loan") }
 
-        if (!ui.isEdit) {
+        if (!ui.isEdit && !eachMonth) {
             item(key = "money") {
                 WalletChoice(
                     title = if (borrowed) "Where the money went" else "Where the money came from",
@@ -630,8 +684,21 @@ fun LoanEditorContent(
                 SectionHeader("How it is paid back")
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = chips, verticalArrangement = chips) {
-                    LoanPlan.entries.forEach { FitakaChip(it.label, selected = it == ui.plan, onClick = { onPlan(it) }) }
+                    // A different amount each month: only for a new loan the owner owes (each month becomes its own bill).
+                    LoanPlan.entries.filter { it != LoanPlan.EACH_MONTH || (!ui.isEdit && borrowed) }
+                        .forEach { FitakaChip(it.label, selected = it == ui.plan, onClick = { onPlan(it) }) }
                 }
+            }
+        }
+        if (eachMonth) {
+            item(key = "months") {
+                val bad = LoanProblem.MONTHS in ui.problems
+                FitakaTextField(
+                    state = months, label = MonthlyBills.MONTHS_LABEL, placeholder = "e.g. 3", isError = bad,
+                    supportingText = if (bad) MonthlyBills.MONTHS_PROBLEM else ui.billsNote ?: MonthlyBills.MONTHS_HINT,
+                    inputTransformation = MonthsInput,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
             }
         }
         if (ui.plan.inInstallments) {
@@ -668,10 +735,21 @@ fun LoanEditorContent(
             item(key = "due") {
                 Column {
                     OptionalDateChoice(
-                        title = if (ui.plan.inInstallments) "First payment on" else "Due on",
+                        title = if (eachMonth) EachMonthText.FIRST_DUE else if (ui.plan.inInstallments) "First payment on" else "Due on",
                         date = ui.dueDate, today = ui.today, onDate = onDueDate, noneLabel = "Not set",
                     )
                     if (LoanProblem.DUE_DATE in ui.problems) ProblemText("Pick the date")
+                }
+            }
+            // A different amount each month: one box per month, called by the day its bill is due.
+            monthAmounts.forEachIndexed { i, box ->
+                item(key = "month-$i") {
+                    val bad = LoanProblem.MONTH_AMOUNTS in ui.problems && (Peso.parse(box.text.toString()) ?: 0) <= 0
+                    FitakaTextField(
+                        state = box, label = ui.monthLabels.getOrElse(i) { "Month ${i + 1}" }, placeholder = "0.00", prefix = Peso.SIGN,
+                        isError = bad, supportingText = if (bad) MonthlyBills.AMOUNT_PROBLEM else null,
+                        inputTransformation = MoneyInput, keyboardOptions = money,
+                    )
                 }
             }
             // Only a loan with a date has anything to be reminded of.
@@ -685,7 +763,7 @@ fun LoanEditorContent(
             }
         }
         // A loan the owner already had before Fitaka: what was paid then counts as paid, from no wallet.
-        item(key = "paid-before") {
+        if (!eachMonth) item(key = "paid-before") {
             val problem = LoanProblem.PAID_BEFORE in ui.problems
             if (ui.plan.inInstallments) {
                 FitakaTextField(

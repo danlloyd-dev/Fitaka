@@ -46,6 +46,7 @@ import com.pitakaview.app.di.LocalAppContainer
 import com.pitakaview.app.domain.EntryKind
 import com.pitakaview.app.domain.EntryProblem
 import com.pitakaview.app.domain.Peso
+import com.pitakaview.app.domain.TransferFee
 import com.pitakaview.app.ui.components.DateChoice
 import com.pitakaview.app.ui.components.FitakaButton
 import com.pitakaview.app.ui.components.FitakaButtonStyle
@@ -141,6 +142,7 @@ fun EntryEditorRoute(
         onFromWallet = vm::selectFromWallet, onToWallet = vm::selectToWallet, onDate = vm::selectDate, onBaon = vm::selectBaon,
         onSave = vm::save, onDelete = vm::delete, onBack = onDone, onOpenWallets = onOpenWallets,
         onOwnMove = vm::selectOwnMove,
+        fee = vm.fee,
         pictures = vm.pictures.ui(canRead),
         pictureActions = FormPicturesActions(onPicture = { vm.pictures.draft.add(it) }, onRemove = vm.pictures.draft::remove, onScreenshot = { vm.fillFromScreenshot(it) }),
     )
@@ -165,6 +167,8 @@ fun EntryEditorContent(
     onOwnMove: (Boolean) -> Unit = {},
     pictures: FormPicturesUi = FormPicturesUi(),
     pictureActions: FormPicturesActions = FormPicturesActions.None,
+    /** A new transfer's fee box. */
+    fee: TextFieldState = remember { TextFieldState() },
 ) {
     val c = FitakaTheme.colors
     val type = MaterialTheme.typography
@@ -191,6 +195,7 @@ fun EntryEditorContent(
             "category".takeIf { EntryProblem.CATEGORY in ui.problems },
             (if (ui.kind == EntryKind.TRANSFER) "from" else "wallet").takeIf { EntryProblem.WALLET in ui.problems },
             "to".takeIf { EntryProblem.SAME_WALLET in ui.problems },
+            "fee".takeIf { EntryProblem.FEE in ui.problems },
         ),
         // What the entry is tied to, said at the top where it cannot scroll under the keyboard.
         subtitle = ui.paydayName?.let { "Pay received · $it" }
@@ -283,6 +288,18 @@ fun EntryEditorContent(
                     Column {
                         WalletChoice("To", ui.wallets, ui.toWalletId, onToWallet, problem = false)
                         if (EntryProblem.SAME_WALLET in ui.problems) ProblemText("Pick two different wallets")
+                    }
+                }
+                // The fee is its own spending entry once saved, so it is offered only while the transfer is added.
+                if (!ui.isEdit) {
+                    item(key = "fee") {
+                        val bad = EntryProblem.FEE in ui.problems
+                        FitakaTextField(
+                            state = fee, label = TransferFee.LABEL, placeholder = "0.00", prefix = Peso.SIGN, isError = bad,
+                            supportingText = if (bad) TransferFee.NOT_AN_AMOUNT else TransferFee.hint(ui.wallets.firstOrNull { it.id == ui.fromWalletId }?.name),
+                            inputTransformation = MoneyInput,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        )
                     }
                 }
             }

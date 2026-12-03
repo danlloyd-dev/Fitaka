@@ -2,10 +2,12 @@ package com.pitakaview.app.data.repo
 
 import androidx.room3.withWriteTransaction
 import com.pitakaview.app.data.db.FitakaDatabase
+import com.pitakaview.app.data.db.entity.CategoryEntity
 import com.pitakaview.app.data.db.entity.ImportBatchEntity
 import com.pitakaview.app.data.db.entity.LoanEntity
 import com.pitakaview.app.data.db.entity.LoanGroupEntity
 import com.pitakaview.app.data.db.entity.TransactionEntity
+import com.pitakaview.app.domain.CategoryKind
 import com.pitakaview.app.domain.EntryFormLogic
 import com.pitakaview.app.domain.GroupColor
 import com.pitakaview.app.domain.KinsenasItem
@@ -14,6 +16,7 @@ import com.pitakaview.app.domain.LoanDirection
 import com.pitakaview.app.domain.MoveForm
 import com.pitakaview.app.domain.MoveFormLogic
 import com.pitakaview.app.domain.MoveTarget
+import com.pitakaview.app.domain.TransferFee
 import com.pitakaview.app.domain.TxPurpose
 import com.pitakaview.app.domain.importing.ImportPlanner
 import com.pitakaview.app.domain.isOwnMove
@@ -43,6 +46,50 @@ class LedgerRepository(private val db: FitakaDatabase) {
             val goals = listOfNotNull(transactions.get(tx.id)?.goalId, tx.goalId)
             guardingGoals(goals) { transactions.update(tx) }
         }
+    }
+
+    /**
+     * Stores a new move between two of the owner's wallets and the fee charged for it (owner, 2026-12-03), as one
+     * all-or-nothing step: [tx], and a spending entry of [feeCentavos] out of the wallet the money leaves, under the
+     * Fees category. Returns [tx]'s id. Beside [add]: one look for the category and one more row written; the
+     * category itself is written once, the first time a fee is saved.
+     */
+    suspend fun addWithFee(tx: TransactionEntity, feeCentavos: Long, feeNote: String, now: Instant): Long {
+        val payer = requireNotNull(tx.fromWalletId) { "A fee comes out of the wallet the money leaves: ${tx.purpose} names none" }
+        require(tx.goalId == null) { "A savings entry carries no fee" }
+        checkValid(tx)
+        return db.withWriteTransaction {
+            val id = transactions.insert(tx)
+            val fee = TransactionEntity(
+                purpose = TxPurpose.EXPENSE, amountCentavos = feeCentavos, occurredOn = tx.occurredOn, fromWalletId = payer,
+                categoryId = feesCategoryId(), note = feeNote, createdAt = now,
+            )
+            checkValid(fee)
+            transactions.insert(fee)
+            id
+        }
+    }
+
+    /** The spending category fees go under, inside the caller's write transaction: the one there is, or a new one, last in the list. */
+    private suspend fun feesCategoryId(): Long {
+        val categories = db.categoryDao()
+        categories.findByName(CategoryKind.EXPENSE, TransferFee.CATEGORY)?.let { return it.id }
+        return categories.insert(
+            CategoryEntity(
+                name = TransferFee.CATEGORY, kind = CategoryKind.EXPENSE, iconKey = TransferFee.CATEGORY_ICON,
+                sortOrder = categories.nextSortOrder(CategoryKind.EXPENSE),
+            ),
+        )
+    }
+
+    /**
+     * Stores the bills of one platform that are a different amount each month (typed by hand: MonthlyBills), as one
+     * all-or-nothing step, each in the group named [platform]. No money moves: a bill's money went to the purchases.
+     * Returns their ids, in order. One look for the group, then one row per bill.
+     */
+    suspend fun addBills(bills: List<LoanEntity>, platform: String, now: Instant = Instant.now()): List<Long> = db.withWriteTransaction {
+        val group = groupIdFor(platform, now)
+        bills.map { db.loanDao().insert(it.copy(groupId = group)) }
     }
 
     /**

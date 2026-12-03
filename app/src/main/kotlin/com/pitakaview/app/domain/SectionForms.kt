@@ -19,6 +19,13 @@ enum class LoanPlan {
 
     /** Twice a month on two set days, e.g. the 15th and the last day (the owner's ask, 2026-11-27). */
     TWICE_A_MONTH,
+
+    /**
+     * A different amount each month (a pay-later account like SPayLater; the owner's ask, 2026-12-03). Only when
+     * adding: each month is saved as a bill of its own with one due date (see [MonthlyBills]), so no stored loan
+     * has this plan.
+     */
+    EACH_MONTH,
     ;
 
     /** Paid in equal amounts on set dates: what was paid before the app is then said as a number of them. */
@@ -48,10 +55,19 @@ data class LoanForm(
     val walletId: Long? = null,
     /** Whether to notify when it is due (when reminders are on in Settings). */
     val remind: Boolean = true,
+    /** A different amount each month: how many months, and each month's own amount, in order. */
+    val monthsText: String = "",
+    val monthAmountTexts: List<String> = emptyList(),
 )
 
 enum class LoanProblem {
     WHO, AMOUNT, TOTAL, DUE_DATE, INSTALLMENT,
+
+    /** A different amount each month: the months are not a whole number in range. */
+    MONTHS,
+
+    /** A different amount each month: a month has no amount. */
+    MONTH_AMOUNTS,
 
     /** Twice a month: a day that is not 1 to 31, or the same day twice. */
     DAYS,
@@ -87,7 +103,8 @@ object LoanFormLogic {
         form.paidBeforeAmountText.trim().let { if (it.isEmpty()) 0 else Peso.parse(it)?.takeIf { cents -> cents >= 0 } }
     }
 
-    fun problems(form: LoanForm): Set<LoanProblem> = buildSet {
+    // A different amount each month has no one amount, total or wallet to check: its own rules (MonthlyBills).
+    fun problems(form: LoanForm): Set<LoanProblem> = if (form.plan == LoanPlan.EACH_MONTH) MonthlyBills.problems(form) else buildSet {
         if (form.who.isBlank()) add(LoanProblem.WHO)
         val amount = amountCentavos(form)
         if (amount == null) add(LoanProblem.AMOUNT)
@@ -113,6 +130,7 @@ object LoanFormLogic {
      * whether it was marked settled, and its direction: the entries already logged depend on that.
      */
     fun toEntity(form: LoanForm, existing: LoanEntity?, now: Instant): LoanEntity {
+        require(form.plan != LoanPlan.EACH_MONTH) { "A different amount each month is one bill per month: MonthlyBills.bills" }
         val amount = requireNotNull(amountCentavos(form)) { "Amount must be checked with problems() first" }
         val total = requireNotNull(totalCentavos(form)) { "Total must be checked with problems() first" }
         val base = existing ?: LoanEntity(
@@ -288,11 +306,21 @@ data class MoveForm(
     val note: String = "",
     /** For a loan payment: the payday whose pay it came from (Utang's kinsenas), or null for none. */
     val kinsenasDay: LocalDate? = null,
+    /**
+     * For baon received: the owner's own wallet it was taken from (owner, 2026-12-03: "my baon comes from my
+     * salary"), or null for "No wallet": new money, only added to [walletId].
+     */
+    val sourceWalletId: Long? = null,
+    /** For baon moved between two wallets: the fee charged for the move (see [TransferFee]); empty for none. */
+    val feeText: String = "",
 )
 
 enum class MoveProblem {
     AMOUNT,
     WALLET,
+
+    /** What is typed in the fee box is not an amount. */
+    FEE,
     MORE_THAN_SAVED,
 
     /** A deposit lowered below what has since been taken out of its goal. */
@@ -309,6 +337,16 @@ object MoveFormLogic {
     fun amountCentavos(form: MoveForm): Long? = Peso.parse(form.amountText)?.takeIf { it > 0 }
 
     /**
+     * Whether a fee can be charged on this entry: baon taken from one of the owner's wallets into another. Money that
+     * stays in the wallet it is in (only set aside), or comes from no wallet, is moved by no one.
+     */
+    fun feeApplies(form: MoveForm, purpose: TxPurpose): Boolean =
+        purpose == TxPurpose.BAON_RECEIVED && form.sourceWalletId != null && form.walletId != null && form.sourceWalletId != form.walletId
+
+    /** The fee in centavos: 0 for none, or where none applies; null when what was typed is not an amount. */
+    fun feeCentavos(form: MoveForm, purpose: TxPurpose): Long? = if (feeApplies(form, purpose)) TransferFee.centavos(form.feeText) else 0
+
+    /**
      * [mostCentavos], when given, is the most that can be taken out of a goal: what is saved in it.
      * [leastCentavos], when given, is the least an old deposit can be lowered to: what has not been taken out since.
      */
@@ -316,6 +354,7 @@ object MoveFormLogic {
         val amount = amountCentavos(form)
         if (amount == null) add(MoveProblem.AMOUNT)
         if (form.walletId == null) add(MoveProblem.WALLET)
+        if (feeCentavos(form, purpose) == null) add(MoveProblem.FEE)
         if (purpose == TxPurpose.SAVINGS_WITHDRAWAL && amount != null && mostCentavos != null && amount > mostCentavos) {
             add(MoveProblem.MORE_THAN_SAVED)
         }
@@ -339,6 +378,9 @@ object MoveFormLogic {
         val (from, to) = when (target.purpose) {
             TxPurpose.SAVINGS_DEPOSIT -> wallet to (if (existing == null) target.goalWalletId ?: wallet else if (setAside) wallet else existing.toWalletId)
             TxPurpose.SAVINGS_WITHDRAWAL -> (if (existing == null) target.goalWalletId ?: wallet else if (setAside) wallet else existing.fromWalletId) to wallet
+            // Baon lands in the picked wallet. Taken from one of the owner's own wallets, that wallet goes down by as
+            // much: the same wallet on both sides moves nothing (only set aside); none is new money, as it always was.
+            TxPurpose.BAON_RECEIVED -> form.sourceWalletId to wallet
             else -> when (LedgerRules.walletShape(target.purpose, target.loanDirection)) {
                 WalletShape.INTO -> null to wallet
                 WalletShape.OUT_OF -> wallet to null
@@ -366,5 +408,6 @@ object MoveFormLogic {
     fun fromTransaction(tx: TransactionEntity) = MoveForm(
         amountText = EntryFormLogic.plainAmount(tx.amountCentavos), walletId = chosenWallet(tx), date = tx.occurredOn, note = tx.note.orEmpty(),
         kinsenasDay = tx.kinsenasDay,
+        sourceWalletId = tx.fromWalletId.takeIf { tx.purpose == TxPurpose.BAON_RECEIVED },
     )
 }

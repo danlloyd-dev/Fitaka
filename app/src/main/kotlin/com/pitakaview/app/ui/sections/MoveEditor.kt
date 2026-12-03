@@ -59,6 +59,7 @@ import com.pitakaview.app.domain.MoveFormLogic
 import com.pitakaview.app.domain.MoveProblem
 import com.pitakaview.app.domain.MoveTarget
 import com.pitakaview.app.domain.Peso
+import com.pitakaview.app.domain.TransferFee
 import com.pitakaview.app.domain.TxPurpose
 import com.pitakaview.app.ui.OneAtATime
 import com.pitakaview.app.ui.components.DateChoice
@@ -109,6 +110,21 @@ object MoveText {
         TxPurpose.BAON_RECEIVED -> "Received in"
         else -> "Paid from"
     }
+
+    /** Baon received: the choice of the owner's own wallet it came out of (owner, 2026-12-03: "my baon comes from my salary"). */
+    const val TAKEN_FROM = "Taken from"
+    const val NO_WALLET = "No wallet"
+
+    /**
+     * Under "Taken from": what the pick does to the wallets. [source] is the name of the wallet it is taken from
+     * (null: "No wallet"), [into] the one it is received in (null: none picked yet).
+     */
+    fun baonSource(source: String?, into: String?): String = when {
+        source == null -> "No wallet: it is new money, only added to the wallet below."
+        source == into -> "It stays in $source, only set aside as baon: no balance changes."
+        into == null -> "It comes out of $source. It is your own money, so it is not counted as money in."
+        else -> "It moves from $source into $into. It is your own money, so it is not counted as money in."
+    }
 }
 
 /**
@@ -146,7 +162,29 @@ class MoveEditorViewModel(
     // Worked out again as the owner types and picks, once Save has been tried: a mistake put right
     // stops being shown at once (until 2026-11-27 it stayed until the next Save).
     private var tried by mutableStateOf(false)
-    val problems: Set<MoveProblem> by derivedStateOf { if (tried) target?.let { MoveFormLogic.problems(MoveForm(amount.text.toString(), walletId, date, note.text.toString()), it.purpose, mostCentavos, leastCentavos) }.orEmpty() else emptySet() }
+    val problems: Set<MoveProblem> by derivedStateOf { if (tried) target?.let { MoveFormLogic.problems(form(), it.purpose, mostCentavos, leastCentavos) }.orEmpty() else emptySet() }
+
+    /**
+     * Baon received: the owner's own wallet it was taken from, or null for "No wallet" (new money, as before this
+     * choice came). A new entry starts from where this baon came from the last time.
+     */
+    var sourceWalletId by mutableStateOf<Long?>(null)
+        private set
+
+    /** Baon moved from one wallet into another: the fee charged for the move (TransferFee). Its own entry once saved, so only offered when adding. */
+    val fee = TextFieldState()
+    val feeOffered: Boolean by derivedStateOf { !isEdit && target?.let { MoveFormLogic.feeApplies(form(), it.purpose) } == true }
+
+    /** What is on the form right now. */
+    private fun form() = MoveForm(
+        amount.text.toString(), walletId, date, note.text.toString(), kinsenasDay = kinsenasDay,
+        sourceWalletId = sourceWalletId, feeText = if (isEdit) "" else fee.text.toString(),
+    )
+
+    /** [id] null means "No wallet": the baon is new money. */
+    fun selectSource(id: Long?) {
+        sourceWalletId = id
+    }
 
     /** Goes up at each Save refused for a problem: the screen then brings the first one into view. */
     var refusedSaves by mutableIntStateOf(0)
@@ -225,6 +263,7 @@ class MoveEditorViewModel(
             val active = db.walletDao().observeActiveWithBalance().first().map { it.wallet }
             var suggested: Long? = null
             var usualWallet: Long? = null
+            var usualSource: Long? = null
             when (kind) {
                 TxPurpose.LOAN_START, TxPurpose.LOAN_PAYMENT -> {
                     val row = (tx?.loanId ?: linkId)?.let { db.loanDao().observeWithPaid(it).first() }
@@ -272,6 +311,10 @@ class MoveEditorViewModel(
                     targetName = baon.name
                     suggested = baon.amountCentavos
                     usualWallet = baon.walletId
+                    // New baon received: taken from where this baon came from the last time (one row read).
+                    if (tx == null && kind == TxPurpose.BAON_RECEIVED) {
+                        usualSource = db.transactionDao().lastForBaon(baon.id, TxPurpose.BAON_RECEIVED)?.fromWalletId
+                    }
                 }
             }
             if (tx != null) {
@@ -279,12 +322,14 @@ class MoveEditorViewModel(
                 amount.setTextAndPlaceCursorAtEnd(form.amountText)
                 note.setTextAndPlaceCursorAtEnd(form.note)
                 walletId = form.walletId
+                sourceWalletId = form.sourceWalletId
                 date = form.date
                 pictures.draft.load(ReceiptOwner.Entry(tx.id))
             } else {
                 suggested?.let { amount.setTextAndPlaceCursorAtEnd(EntryFormLogic.plainAmount(it)) }
                 val ids = active.map { it.id }
                 walletId = usualWallet?.takeIf { it in ids } ?: settings.lastWalletId.first()?.takeIf { it in ids } ?: ids.firstOrNull()
+                sourceWalletId = usualSource?.takeIf { it in ids }
                 // Read from a screenshot (a payment toward a loan): its amount, day and words, and the screenshot.
                 draft?.let { d ->
                     d.amountCentavos?.let { amount.setTextAndPlaceCursorAtEnd(EntryFormLogic.plainAmount(it)) }
@@ -318,7 +363,7 @@ class MoveEditorViewModel(
 
     fun save() {
         val to = target ?: return
-        val form = MoveForm(amount.text.toString(), walletId, date, note.text.toString(), kinsenasDay = kinsenasDay)
+        val form = form()
         tried = true
         if (problems.isNotEmpty()) {
             refusedSaves++
@@ -326,9 +371,15 @@ class MoveEditorViewModel(
         }
         saving.launch(viewModelScope) {
             val tx = MoveFormLogic.toTransaction(form, to, existing, now())
+            val feeCentavos = MoveFormLogic.feeCentavos(form, to.purpose) ?: 0
             val id: Long
             try {
-                id = if (existing == null) ledger.add(tx) else ledger.update(tx).let { tx.id }
+                id = when {
+                    existing != null -> ledger.update(tx).let { tx.id }
+                    // The move and its fee are stored together or not at all. The two names are read only here.
+                    feeCentavos > 0 -> ledger.addWithFee(tx, feeCentavos, TransferFee.note(walletName(tx.fromWalletId), walletName(tx.toWalletId)), now())
+                    else -> ledger.add(tx)
+                }
             } catch (e: IllegalArgumentException) {
                 // The ledger refused the row. Say so instead of closing as if it had been saved.
                 saveError = "This entry could not be saved: ${e.message}"
@@ -341,6 +392,8 @@ class MoveEditorViewModel(
             true
         }
     }
+
+    private suspend fun walletName(id: Long?): String = id?.let { db.walletDao().get(it)?.name } ?: "a wallet"
 
     fun delete() {
         val tx = existing ?: return
@@ -396,6 +449,12 @@ data class MoveEditorUi(
     /** A loan payment: the pays it can be filed under, and the one picked (null: none). Empty: no choice shown. */
     val pays: List<LocalDate> = emptyList(),
     val kinsenasDay: LocalDate? = null,
+    /** Baon received: whether "Taken from" is offered, the wallet picked there (null: "No wallet"), and what that pick does. */
+    val showSource: Boolean = false,
+    val sourceWalletId: Long? = null,
+    val sourceHint: String? = null,
+    /** The words under the fee box; null when no fee is offered (nothing moves between two wallets, or an entry being changed). */
+    val feeHint: String? = null,
 )
 
 @Composable
@@ -417,8 +476,13 @@ fun MoveEditorRoute(transactionId: Long?, purpose: TxPurpose?, linkId: Long?, on
         Box(Modifier.fillMaxSize().background(FitakaTheme.colors.background))
         return
     }
+    val isBaonReceived = target.purpose == TxPurpose.BAON_RECEIVED
+    fun nameOf(id: Long?) = id?.let { picked -> wallets.firstOrNull { it.id == picked }?.name ?: "that wallet" }
     MoveEditorContent(
         ui = MoveEditorUi(
+            showSource = isBaonReceived, sourceWalletId = vm.sourceWalletId,
+            sourceHint = if (isBaonReceived) MoveText.baonSource(nameOf(vm.sourceWalletId), nameOf(vm.walletId)) else null,
+            feeHint = if (vm.feeOffered) TransferFee.hint(nameOf(vm.sourceWalletId)) else null,
             refusedSaves = vm.refusedSaves,
             title = MoveText.title(target.purpose, target.loanDirection, vm.isEdit),
             subtitle = vm.targetName,
@@ -430,6 +494,7 @@ fun MoveEditorRoute(transactionId: Long?, purpose: TxPurpose?, linkId: Long?, on
         amount = vm.amount, note = vm.note,
         onWallet = vm::selectWallet, onDate = vm::selectDate, onSave = vm::save, onDelete = vm::delete, onBack = onDone,
         onKinsenas = vm::selectKinsenas,
+        fee = vm.fee, onSource = vm::selectSource,
         pictures = vm.pictures.ui(canRead),
         pictureActions = FormPicturesActions(onPicture = { vm.pictures.draft.add(it) }, onRemove = vm.pictures.draft::remove, onScreenshot = { vm.fillFromScreenshot(it) }),
     )
@@ -448,6 +513,8 @@ fun MoveEditorContent(
     pictures: FormPicturesUi = FormPicturesUi(),
     pictureActions: FormPicturesActions = FormPicturesActions.None,
     onKinsenas: (LocalDate?) -> Unit = {},
+    fee: TextFieldState = remember { TextFieldState() },
+    onSource: (Long?) -> Unit = {},
 ) {
     val c = FitakaTheme.colors
     val type = MaterialTheme.typography
@@ -471,8 +538,9 @@ fun MoveEditorContent(
         subtitle = ui.subtitle,
         reveal = RevealRequest.firstOf(
             ui.refusedSaves,
-            "amount".takeIf { ui.problems.any { it != MoveProblem.WALLET } },
+            "amount".takeIf { ui.problems.any { it != MoveProblem.WALLET && it != MoveProblem.FEE } },
             "wallet".takeIf { MoveProblem.WALLET in ui.problems },
+            "fee".takeIf { MoveProblem.FEE in ui.problems },
         ),
         onBack = onBack,
         pinnedAction = {
@@ -501,12 +569,32 @@ fun MoveEditorContent(
             // A new entry starts with the keyboard on the amount.
             if (!ui.isEdit) LaunchedEffect(Unit) { amountFocus.requestFocus() }
         }
+        // Baon received: the owner's own wallet it came out of, before the one it lands in. "No wallet" is new money.
+        if (ui.showSource) {
+            item(key = "source") {
+                WalletChoice(
+                    MoveText.TAKEN_FROM, ui.wallets, ui.sourceWalletId, onSource,
+                    noneLabel = MoveText.NO_WALLET, noneSelected = true, hint = ui.sourceHint,
+                )
+            }
+        }
         item(key = "wallet") {
             WalletChoice(
                 ui.walletLabel, ui.wallets, ui.walletId, onWallet,
                 problem = if (MoveProblem.WALLET in ui.problems) "Pick a wallet" else null,
                 hint = ui.info,
             )
+        }
+        if (ui.feeHint != null) {
+            item(key = "fee") {
+                val bad = MoveProblem.FEE in ui.problems
+                FitakaTextField(
+                    state = fee, label = TransferFee.LABEL, placeholder = "0.00", prefix = Peso.SIGN, isError = bad,
+                    supportingText = if (bad) TransferFee.NOT_AN_AMOUNT else ui.feeHint,
+                    inputTransformation = MoneyInput,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                )
+            }
         }
         item(key = "date") { DateChoice(ui.date, ui.today, onDate) }
         if (ui.pays.isNotEmpty()) {
